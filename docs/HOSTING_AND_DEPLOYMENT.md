@@ -74,15 +74,24 @@ LOG_LEVEL=info
 # from the auth phase: JWT_ACCESS_SECRET, OTP_HMAC_SECRET, email provider credentials, Cloudinary keys
 ```
 
-The service is defined in [`render.yaml`](../render.yaml) (a Render Blueprint). Render's default port is 10000, so the Blueprint sets `HTTP_PORT=10000`. `MONGO_URI` is marked `sync: false`: Render asks for it when the Blueprint is created, and it is never stored in the repo.
+The live service was created in the Render dashboard. [`render.yaml`](../render.yaml) (a Render Blueprint) records the same settings, so the service can be recreated from it. Render's default port is 10000, so the Blueprint sets `HTTP_PORT=10000`. `MONGO_URI` is marked `sync: false`: Render asks for it when the Blueprint is created, and it is never stored in the repo.
+
+**Version reported by the API.** `GET /api/v1/health` and the startup log show the deployed commit (for example `"version":"22f1003"`). The API reads it from `RENDER_GIT_COMMIT`, which Render sets at runtime, and shortens it to 7 characters. A version injected at build time (`-ldflags "-X main.version=..."`) takes precedence, and local runs report `dev`. To see which commit is live, open `/api/v1/health`.
 
 ## Web on Netlify
 
 | Setting | Value |
 |---|---|
-| Build | `npm ci && npm run build` (Next.js runtime is detected automatically) |
-| Branch | `main` (production); deploy previews for PRs |
-| Env | `API_ORIGIN=https://avenza-backend-8k98.onrender.com` (server-only, read at build time by the rewrite) |
+| Repository | `aitrion/avenza-web`, linked through the Netlify GitHub app on the `aitrion` org |
+| Branch | `main` (production, auto-deploys on every merge); deploy previews for PRs |
+| Build | `npm run build`, publish directory `.next`, Node version from the repo's `.nvmrc` (22) |
+| Next.js runtime | Site plugin `@netlify/plugin-nextjs`, pinned to major version 5. **Required** (see below). |
+| Env | `API_ORIGIN=https://avenza-backend-8k98.onrender.com` (server-only, read at build time by the rewrite; set for all deploy contexts) |
+| Visitor access | Production is public; deploy previews and deploy permalinks require a Netlify team login |
+
+**Keep the Next.js runtime plugin installed.** `netlify deploy --build` from the CLI adds the runtime automatically, but builds triggered from GitHub do not. Without the plugin, a GitHub build publishes the `.next` folder as static files and every page returns 404, even though Netlify reports the deploy as ready. This happened once while linking the repo on 2026-12-16 and was rolled back within about 2 minutes.
+
+**Rolling back.** In the Netlify dashboard, open **Deploys**, choose the last good deploy and click **Publish deploy**. To try a build without risking production, first lock the current deploy (**Stop auto publishing**), let the new build finish, check it, then publish it and unlock.
 
 ## Database on Atlas
 
@@ -114,12 +123,14 @@ A custom `.in` domain, an always-on API instance, an Atlas dedicated tier with b
 | **Redis** | When we need shared rate limiting across more than one API instance, caching or temporary data. Until then, rate limits are in-memory on a single instance. |
 | Separate staging environment | Before the pilot |
 | Error monitoring and uptime alerts | Before the pilot |
-| CD (auto-deploy from GitHub Actions) | After the first manual deploys are stable. Render and Netlify already auto-deploy on push to the configured branch. |
+| CD (auto-deploy from GitHub Actions) | Not needed yet: Render and Netlify both auto-deploy when `main` changes. Revisit if deploys must wait for extra checks. |
 
 ## Phase 1 deploy checklist ("working application online")
 
 - [ ] Dedicated Atlas project and M0 cluster, users for dev and production, network access
 - [x] Render web service from `aitrion/avenza-backend` (`main`), env vars set, health check green
 - [x] Netlify site from `aitrion/avenza-web` (`main`), `API_ORIGIN` set
+- [x] Netlify linked to GitHub for auto-deploy, Next.js runtime plugin installed
+- [x] API reports the deployed commit on `/api/v1/health`
 - [x] `https://avenza-app.netlify.app/status` shows the API and database as healthy through the proxy
 - [x] Release PRs `dev` → `main` for backend and web
