@@ -19,12 +19,12 @@ Initial development and a small pilot (2–3 shops) run on free tiers and platfo
 | API testing | **Postman** | ₹0 | Import `api/openapi.yaml` to generate a collection |
 | Domain | Platform subdomains | ₹0 | A custom `.in` domain costs money; add it later |
 
-## Deployment URLs (initial)
+## Deployment URLs (live)
 
 | Service | URL |
 |---|---|
 | Web app | `avenza-app.netlify.app` (customer at `/`, business at `/business`, admin at `/platform-admin`) |
-| API | `avenza-api.onrender.com` |
+| API | `avenza-backend-8k98.onrender.com` (Render service `avenza-backend`; `avenza-api` and `avenza-backend` subdomains were taken, so Render added a suffix) |
 | Database | MongoDB Atlas (private connection string) |
 
 `avenza.netlify.app` was not available (reserved on Netlify), so the web app lives at **`avenza-app.netlify.app`**. A custom domain will replace both later.
@@ -43,12 +43,12 @@ The areas can be split into separate sites later if needed.
 Browser ──HTTPS──▶ avenza-app.netlify.app  (Next.js)
                      │  /api/v1/*  rewrite (proxy)
                      ▼
-                  avenza-api.onrender.com  (Go API, Docker)
+                  avenza-backend-8k98.onrender.com  (Go API, Docker)
                      │
                      ├──▶ MongoDB Atlas M0
                      ├──▶ Cloudinary (signed upload parameters only; images go browser → Cloudinary)
                      └──▶ Email provider
-Flutter app ──HTTPS──▶ avenza-api.onrender.com  (direct; no cookies, so no proxy needed)
+Flutter app ──HTTPS──▶ avenza-backend-8k98.onrender.com  (direct; no cookies, so no proxy needed)
 ```
 
 **Why the web app proxies `/api`:** `netlify.app` and `onrender.com` are different sites, so browsers (Safari in particular) block the API's refresh-token cookie if the browser calls Render directly. Proxying through Netlify makes the API same-origin for the browser. See [AUTH_DESIGN.md](AUTH_DESIGN.md).
@@ -82,7 +82,7 @@ The service is defined in [`render.yaml`](../render.yaml) (a Render Blueprint). 
 |---|---|
 | Build | `npm ci && npm run build` (Next.js runtime is detected automatically) |
 | Branch | `main` (production); deploy previews for PRs |
-| Env | `API_ORIGIN=https://avenza-api.onrender.com` (server-only, read at build time by the rewrite) |
+| Env | `API_ORIGIN=https://avenza-backend-8k98.onrender.com` (server-only, read at build time by the rewrite) |
 
 ## Database on Atlas
 
@@ -119,7 +119,7 @@ A custom `.in` domain, an always-on API instance, an Atlas dedicated tier with b
 ## Phase 1 deploy checklist ("working application online")
 
 - [ ] Dedicated Atlas project and M0 cluster, users for dev and production, network access
-- [ ] Render web service from `aitrion/avenza-backend` (`main`), env vars set, health check green
-- [ ] Netlify site from `aitrion/avenza-web` (`main`), `API_ORIGIN` set
-- [ ] `https://avenza-app.netlify.app/status` shows the API and database as healthy through the proxy
-- [ ] Release PRs `dev` → `main` for backend and web
+- [x] Render web service from `aitrion/avenza-backend` (`main`), env vars set, health check green
+- [x] Netlify site from `aitrion/avenza-web` (`main`), `API_ORIGIN` set
+- [x] `https://avenza-app.netlify.app/status` shows the API and database as healthy through the proxy
+- [x] Release PRs `dev` → `main` for backend and web

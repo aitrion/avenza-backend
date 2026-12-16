@@ -8,7 +8,7 @@ We build step by step, one phase at a time. Each phase follows the same gate: **
 
 | # | Phase | Backend | Web | Mobile | Milestone |
 |---|---|---|---|---|---|
-| 1 | Project foundation | ✅ code · 🔄 deploy | ✅ code · 🔄 deploy | ✅ code (device run needs Xcode/Android SDK) | **Working application online** |
+| 1 | Project foundation | ✅ live on Render | ✅ live on Netlify | ✅ code (device run needs Xcode/Android SDK) | **Working application online** |
 | 2 | Authentication & user management | ⬜ | ⬜ | — | Role and tenant tests pass |
 | 3 | Shop onboarding | ⬜ | ⬜ | — | New shop onboarded end to end |
 | 4 | Products & inventory | ⬜ | ⬜ | — | Shop maintains accurate stock |
@@ -35,9 +35,9 @@ Two tracks run alongside:
 - [x] Next.js web foundation: three area layouts, API client and proxy, shared UI states, `/status` page
 - [x] Flutter foundation: customer app, shared core package, API client *(not yet run on a device)*
 - [ ] Dedicated MongoDB Atlas project and M0 cluster for AVENZA *(development currently uses `avenza_dev` on a shared cluster)*
-- [ ] **Deploy:** API to Render, web to Netlify ([checklist](HOSTING_AND_DEPLOYMENT.md#phase-1-deploy-checklist-working-application-online))
+- [x] **Deploy:** API to Render (`avenza-backend-8k98.onrender.com`), web to Netlify (`avenza-app.netlify.app`) ([checklist](HOSTING_AND_DEPLOYMENT.md#phase-1-deploy-checklist-working-application-online))
 
-**Milestone:** `https://avenza-app.netlify.app/status` shows the live API and database as healthy.
+**Milestone reached (2026-12-16):** `https://avenza-app.netlify.app/status` shows the live API and database as healthy through the Netlify proxy.
 
 ### Phase 2: Authentication & user management
 
