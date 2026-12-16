@@ -3,7 +3,7 @@
 # Secrets (sync: false) are entered in the dashboard, never committed.
 services:
   - type: web
-    name: avenza-api
+    name: avenza-backend
     runtime: docker
     plan: free
     region: singapore
