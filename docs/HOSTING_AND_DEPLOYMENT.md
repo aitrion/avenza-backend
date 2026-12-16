@@ -74,7 +74,7 @@ LOG_LEVEL=info
 # from the auth phase: JWT_ACCESS_SECRET, OTP_HMAC_SECRET, email provider credentials, Cloudinary keys
 ```
 
-Render sets `PORT`. Map it with `HTTP_PORT` (or add `PORT` support to config) during the deploy task.
+The service is defined in [`render.yaml`](../render.yaml) (a Render Blueprint). Render's default port is 10000, so the Blueprint sets `HTTP_PORT=10000`. `MONGO_URI` is marked `sync: false`: Render asks for it when the Blueprint is created, and it is never stored in the repo.
 
 ## Web on Netlify
 

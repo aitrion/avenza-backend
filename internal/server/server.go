@@ -50,7 +50,7 @@ func New(d Deps) *fiber.App {
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     d.Config.CORS.AllowedOrigins,
 		AllowMethods:     []string{fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete, fiber.MethodOptions},
-		AllowHeaders:     []string{fiber.HeaderAuthorization, fiber.HeaderContentType, fiber.HeaderXRequestID, "Idempotency-Key"},
+		AllowHeaders:     []string{fiber.HeaderAuthorization, fiber.HeaderContentType, fiber.HeaderXRequestID, "Idempotency-Key", "X-Client", "X-Requested-With"},
 		ExposeHeaders:    []string{fiber.HeaderXRequestID},
 		AllowCredentials: true,
 		MaxAge:           600,

@@ -1,0 +1,29 @@
+# Render Blueprint for the AVENZA API.
+# Create via Render Dashboard → New → Blueprint → select aitrion/avenza-backend.
+# Secrets (sync: false) are entered in the dashboard, never committed.
+services:
+  - type: web
+    name: avenza-api
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health/live
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: HTTP_PORT
+        value: "10000"
+      - key: LOG_LEVEL
+        value: info
+      - key: API_DOCS_ENABLED
+        value: "false"
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://avenza.netlify.app
+      - key: MONGO_DB_NAME
+        value: avenza
+      - key: MONGO_URI
+        sync: false
