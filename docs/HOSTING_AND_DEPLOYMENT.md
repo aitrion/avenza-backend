@@ -23,11 +23,11 @@ Initial development and a small pilot (2–3 shops) run on free tiers and platfo
 
 | Service | URL |
 |---|---|
-| Web app | `avenza.netlify.app` (customer at `/`, business at `/business`, admin at `/platform-admin`) |
+| Web app | `avenza-app.netlify.app` (customer at `/`, business at `/business`, admin at `/platform-admin`) |
 | API | `avenza-api.onrender.com` |
 | Database | MongoDB Atlas (private connection string) |
 
-Availability of these subdomains must be checked when the sites are created.
+`avenza.netlify.app` was not available (reserved on Netlify), so the web app lives at **`avenza-app.netlify.app`**. A custom domain will replace both later.
 
 **One web app, not three.** Separate sites (`avenza-business.netlify.app`, `avenza-admin.netlify.app`) are possible, but one Next.js app with separate route areas is recommended initially:
 
@@ -40,7 +40,7 @@ The areas can be split into separate sites later if needed.
 ## How the pieces connect
 
 ```
-Browser ──HTTPS──▶ avenza.netlify.app  (Next.js)
+Browser ──HTTPS──▶ avenza-app.netlify.app  (Next.js)
                      │  /api/v1/*  rewrite (proxy)
                      ▼
                   avenza-api.onrender.com  (Go API, Docker)
@@ -68,7 +68,7 @@ Environment variables are set in the Render dashboard, never in the repo:
 APP_ENV=production
 MONGO_URI=<Atlas SRV URI for the production user>
 MONGO_DB_NAME=avenza
-CORS_ALLOWED_ORIGINS=https://avenza.netlify.app
+CORS_ALLOWED_ORIGINS=https://avenza-app.netlify.app
 API_DOCS_ENABLED=false
 LOG_LEVEL=info
 # from the auth phase: JWT_ACCESS_SECRET, OTP_HMAC_SECRET, email provider credentials, Cloudinary keys
@@ -121,5 +121,5 @@ A custom `.in` domain, an always-on API instance, an Atlas dedicated tier with b
 - [ ] Dedicated Atlas project and M0 cluster, users for dev and production, network access
 - [ ] Render web service from `aitrion/avenza-backend` (`main`), env vars set, health check green
 - [ ] Netlify site from `aitrion/avenza-web` (`main`), `API_ORIGIN` set
-- [ ] `https://avenza.netlify.app/status` shows the API and database as healthy through the proxy
+- [ ] `https://avenza-app.netlify.app/status` shows the API and database as healthy through the proxy
 - [ ] Release PRs `dev` → `main` for backend and web

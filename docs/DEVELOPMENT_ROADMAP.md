@@ -37,7 +37,7 @@ Two tracks run alongside:
 - [ ] Dedicated MongoDB Atlas project and M0 cluster for AVENZA *(development currently uses `avenza_dev` on a shared cluster)*
 - [ ] **Deploy:** API to Render, web to Netlify ([checklist](HOSTING_AND_DEPLOYMENT.md#phase-1-deploy-checklist-working-application-online))
 
-**Milestone:** `https://avenza.netlify.app/status` shows the live API and database as healthy.
+**Milestone:** `https://avenza-app.netlify.app/status` shows the live API and database as healthy.
 
 ### Phase 2: Authentication & user management
 
