@@ -27,6 +27,7 @@ The Go API for **AVENZA**: a multi-shop retail platform combining POS billing, i
 | [AUTH_DESIGN](docs/AUTH_DESIGN.md) | Tokens, refresh rotation, OTP, passwords, rate limits, auth API contract |
 | [ROLE_PERMISSION_MATRIX](docs/ROLE_PERMISSION_MATRIX.md) | Roles, permissions, tenant rules |
 | [DEVELOPMENT_ROADMAP](docs/DEVELOPMENT_ROADMAP.md) | Phases, status, dependencies, open decisions |
+| [HOSTING_AND_DEPLOYMENT](docs/HOSTING_AND_DEPLOYMENT.md) | ₹0 hosting plan (Netlify, Render, Atlas M0, Cloudinary), URLs, free-tier risks, deploy checklist |
 
 ## Project layout
 

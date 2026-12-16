@@ -58,6 +58,18 @@ All clients use **one versioned Go API** (`/api/v1`), so the web and mobile apps
 ### 4. Inventory reconciliation
 POS bills, online orders, returns and manual adjustments all go through one inventory model. Every change writes an append-only stock movement, so current stock can always be reconciled against history. Stock never goes negative.
 
+## Business rules
+
+1. A customer can buy from multiple shops with one account.
+2. One shop must never access another shop's private data.
+3. Employee permissions are enforced by the Go backend, not just hidden in the frontend. For example, an employee must not be able to delete inventory or change GST settings by calling the API directly.
+4. Online orders and offline bills update the same inventory.
+5. Stock must never go negative due to concurrent orders or bills.
+6. Cancelled orders release reserved stock.
+7. Every bill has a unique invoice number within its shop's numbering system.
+8. GST calculations are validated against applicable Indian tax requirements.
+9. Important changes are recorded in audit logs.
+
 ## Principles
 
 - Build a small, reliable product that real shops can use daily.
@@ -65,6 +77,7 @@ POS bills, online orders, returns and manual adjustments all go through one inve
 - POS is web-first, because desktop and tablet use, printing and barcode scanners matter.
 - The Flutter customer app is built after the API and the web customer flow are stable.
 - Pilot with 2–3 shops before scaling. Free hosting tiers are for development and limited pilots, not dependable all-day POS.
+- Start at **₹0/month** on free tiers (Netlify, Render, MongoDB Atlas M0, Cloudinary) and move to reliable paid hosting, backups, monitoring and a custom domain once real shops use AVENZA, without rewriting the application. See [HOSTING_AND_DEPLOYMENT.md](HOSTING_AND_DEPLOYMENT.md).
 - Add complexity only when customers need it. That rules out microservices for now.
 
 ## Out of scope for MVP
