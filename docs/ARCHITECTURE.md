@@ -103,6 +103,8 @@ Empty module folders are not created ahead of time. A module is added when its p
 
 This deliberately merges a few modules from the PDF (`employee` into `membership`, `product` and `category` into `catalog`, `invoice` into `billing`). Each pair shares the same data and invariants, and splitting them would only add interfaces between modules that always change together.
 
+The founder's plan proposes `migrations/` and `config/` at the top level. In this layout, config lives in `internal/platform/config`. Each module creates its MongoDB indexes at startup (idempotent). A top-level `migrations/` folder for versioned data migrations is added with the first change that has to transform existing documents.
+
 ## Request pipeline
 
 ```
@@ -165,3 +167,15 @@ The web app trusts the backend for every permission decision. Hiding UI is only 
 | Production | Paid tier | Always-on host | Atlas dedicated tier with backups |
 
 The image is a multi-stage distroless build (about 25 MB) that runs as non-root. Configuration comes only from environment variables.
+
+The full hosting plan, URLs, free-tier limits, risks and the phase 1 deploy checklist are in [HOSTING_AND_DEPLOYMENT.md](HOSTING_AND_DEPLOYMENT.md).
+
+### Supporting services
+
+| Service | Use | When |
+|---|---|---|
+| Cloudinary | Product and shop images (signed direct upload from clients) | Phase 4 |
+| Email provider | OTP, invitations, order emails | Phase 2 |
+| Firebase Cloud Messaging | Mobile push notifications | With the Flutter apps |
+| **Redis** | Shared rate limiting, caching, temporary data | **Later**, only when running more than one API instance or when caching is needed |
+| Postman | Manual API testing (import `api/openapi.yaml`) | Now |
