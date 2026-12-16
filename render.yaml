@@ -22,7 +22,7 @@ services:
       - key: API_DOCS_ENABLED
         value: "false"
       - key: CORS_ALLOWED_ORIGINS
-        value: https://avenza.netlify.app
+        value: https://avenza-app.netlify.app
       - key: MONGO_DB_NAME
         value: avenza
       - key: MONGO_URI
