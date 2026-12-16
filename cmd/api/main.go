@@ -1,0 +1,102 @@
+// Command api runs the AVENZA HTTP API.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/joho/godotenv"
+	"go.uber.org/zap"
+
+	"github.com/mr-keshavraj/avenza-backend/internal/health"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/database"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/logger"
+	"github.com/mr-keshavraj/avenza-backend/internal/server"
+)
+
+// version is set at build time: -ldflags "-X main.version=1.2.3".
+var version = "dev"
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintf(os.Stderr, "avenza-api: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	// A local .env is optional; real environment variables always take precedence.
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("load .env: %w", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	log, err := logger.New(cfg.Log, cfg.App)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Sync() }()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	started := time.Now()
+
+	db, err := database.Connect(ctx, cfg.Mongo, cfg.App.Name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := db.Disconnect(dctx); err != nil {
+			log.Error("mongo disconnect failed", zap.Error(err))
+			return
+		}
+		log.Info("mongo disconnected")
+	}()
+	log.Info("mongo connected", zap.String("database", cfg.Mongo.Database))
+
+	app := server.New(server.Deps{
+		Config: cfg,
+		Logger: log,
+		Health: health.NewHandler(health.NewService(db, version, started), log),
+	})
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- app.Listen(cfg.HTTP.Addr(), fiber.ListenConfig{DisableStartupMessage: true})
+	}()
+	log.Info("http server started",
+		zap.String("addr", cfg.HTTP.Addr()),
+		zap.String("version", version),
+		zap.Bool("docs", cfg.Docs.Enabled),
+	)
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+	}
+
+	log.Info("shutdown signal received, draining connections",
+		zap.Duration("timeout", cfg.HTTP.ShutdownTimeout))
+	sctx, cancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout)
+	defer cancel()
+	if err := app.ShutdownWithContext(sctx); err != nil {
+		return fmt.Errorf("http shutdown: %w", err)
+	}
+	log.Info("http server stopped")
+	return nil
+}
