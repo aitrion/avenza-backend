@@ -8,7 +8,7 @@ We build step by step, one phase at a time. Each phase follows the same gate: **
 
 | # | Phase | Backend | Web | Mobile | Milestone |
 |---|---|---|---|---|---|
-| 1 | Project foundation | ✅ code · ⬜ deploy | 🔄 in progress | 🔄 in progress | **Working application online** |
+| 1 | Project foundation | ✅ code · 🔄 deploy | ✅ code · 🔄 deploy | ✅ code (device run needs Xcode/Android SDK) | **Working application online** |
 | 2 | Authentication & user management | ⬜ | ⬜ | — | Role and tenant tests pass |
 | 3 | Shop onboarding | ⬜ | ⬜ | — | New shop onboarded end to end |
 | 4 | Products & inventory | ⬜ | ⬜ | — | Shop maintains accurate stock |
@@ -32,8 +32,8 @@ Two tracks run alongside:
 - [x] Go Fiber API foundation: config, MongoDB, logging, errors, validation, `/api/v1/health`, OpenAPI, Docker, CI, tests
 - [x] Environment configuration (`.env.example`; secrets only in environment variables)
 - [x] Initial API structure and conventions ([API_CONVENTIONS.md](API_CONVENTIONS.md))
-- [ ] Next.js web foundation: three area layouts, API client and proxy, shared UI states, `/status` page *(in progress)*
-- [ ] Flutter foundation: customer app, shared core package, API client *(in progress)*
+- [x] Next.js web foundation: three area layouts, API client and proxy, shared UI states, `/status` page
+- [x] Flutter foundation: customer app, shared core package, API client *(not yet run on a device)*
 - [ ] Dedicated MongoDB Atlas project and M0 cluster for AVENZA *(development currently uses `avenza_dev` on a shared cluster)*
 - [ ] **Deploy:** API to Render, web to Netlify ([checklist](HOSTING_AND_DEPLOYMENT.md#phase-1-deploy-checklist-working-application-online))
 
