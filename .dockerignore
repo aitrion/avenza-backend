@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+bin
+dist
+docs
+tests
+*.md
+coverage.*
+.DS_Store
