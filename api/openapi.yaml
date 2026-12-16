@@ -1,0 +1,209 @@
+openapi: 3.1.0
+info:
+  title: AVENZA API
+  version: 0.1.0
+  description: |
+    Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
+    and the Flutter mobile apps.
+
+    This spec is the contract. Add or change an endpoint here, following
+    docs/API_CONVENTIONS.md, before implementing it.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development
+tags:
+  - name: Health
+    description: Service and dependency status.
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Readiness check
+      description: |
+        Reports API and dependency status. Returns 200 when every dependency is up
+        and 503 when any is down. Never exposes hosts, credentials or error details.
+      responses:
+        "200":
+          description: All dependencies are up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                data:
+                  status: ok
+                  version: 0.1.0
+                  uptimeSeconds: 3600
+                  checks:
+                    database: { status: up, latencyMs: 4 }
+        "503":
+          description: One or more dependencies are down.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                data:
+                  status: unavailable
+                  version: 0.1.0
+                  uptimeSeconds: 3600
+                  checks:
+                    database: { status: down, latencyMs: 2000 }
+
+  /health/live:
+    get:
+      tags: [Health]
+      operationId: getLiveness
+      summary: Liveness check
+      description: Reports only that the process is serving requests. Does not check dependencies.
+      responses:
+        "200":
+          description: The process is alive.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status]
+                    properties:
+                      status: { type: string, const: ok }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived access token. See docs/API_CONVENTIONS.md.
+
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Optional client-supplied request ID; echoed in the response header and error bodies.
+      schema: { type: string, maxLength: 128 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Client-generated unique key (UUID v4) for safely retrying create operations.
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/HealthReport"
+
+    HealthReport:
+      type: object
+      required: [status, version, uptimeSeconds, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        version:
+          type: string
+        uptimeSeconds:
+          type: integer
+          format: int64
+        checks:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/DependencyCheck"
+
+    DependencyCheck:
+      type: object
+      required: [status, latencyMs]
+      properties:
+        status:
+          type: string
+          enum: [up, down]
+        latencyMs:
+          type: integer
+          format: int64
+
+    PageMeta:
+      type: object
+      required: [page, pageSize, totalItems, totalPages]
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        totalItems: { type: integer, format: int64 }
+        totalPages: { type: integer }
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable error code.
+              examples: [validation_failed, not_found, forbidden]
+            message:
+              type: string
+              description: Human-readable message, safe to display.
+            details:
+              description: Optional structured details, e.g. field errors for validation_failed.
+              oneOf:
+                - type: array
+                  items:
+                    $ref: "#/components/schemas/FieldError"
+                - type: object
+            requestId:
+              type: string
+
+    FieldError:
+      type: object
+      required: [field, rule, message]
+      properties:
+        field: { type: string, examples: [address.pinCode] }
+        rule: { type: string, examples: [required] }
+        message: { type: string, examples: [This field is required.] }
+
+  responses:
+    BadRequest:
+      description: Malformed request or validation failure.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Unauthorized:
+      description: Missing or invalid access token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: Authenticated but not permitted.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: Resource does not exist or is not accessible to the caller.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
