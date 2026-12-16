@@ -52,6 +52,7 @@ func run() error {
 	defer stop()
 
 	started := time.Now()
+	appVersion := resolveVersion(version, os.Getenv)
 
 	db, err := database.Connect(ctx, cfg.Mongo, cfg.App.Name)
 	if err != nil {
@@ -71,7 +72,7 @@ func run() error {
 	app := server.New(server.Deps{
 		Config: cfg,
 		Logger: log,
-		Health: health.NewHandler(health.NewService(db, version, started), log),
+		Health: health.NewHandler(health.NewService(db, appVersion, started), log),
 	})
 
 	serveErr := make(chan error, 1)
@@ -80,7 +81,7 @@ func run() error {
 	}()
 	log.Info("http server started",
 		zap.String("addr", cfg.HTTP.Addr()),
-		zap.String("version", version),
+		zap.String("version", appVersion),
 		zap.Bool("docs", cfg.Docs.Enabled),
 	)
 
