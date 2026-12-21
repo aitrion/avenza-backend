@@ -54,6 +54,7 @@ internal/counter/        atomic per-shop sequences (generated SKUs, invoice numb
 internal/customer/       shop customers (POS lookup, stats, khata balance) and account linking by phone (D12)
 internal/billing/        POS bills: calculation engine, preview, create and cancel in one transaction
 internal/khata/          khata ledger: bill and manual debits, payments allocated to bill dues, reversals
+internal/report/         shop dashboards and reports (JSON and CSV), composed from the owning modules' read models
 internal/admin/          platform admin: dashboard, shops, customers, audit-log reads
 internal/platformsettings/ platform settings (single document)
 internal/audit/          audit log writes and reads
@@ -214,6 +215,9 @@ Web clients send `X-Client: web` and receive the refresh token in the `avenza_rt
 | POST | `/api/v1/shops/{shopId}/customers/{customerId}/khata/debits` | Record a manual credit sale (`khata.manage`) |
 | POST | `/api/v1/shops/{shopId}/customers/{customerId}/khata/payments` | Record a payment, against one bill or oldest dues first (`khata.manage`) |
 | POST | `/api/v1/shops/{shopId}/khata/entries/{entryId}/reverse` | Reverse a manual debit or a payment once (`khata.manage`) |
+| GET | `/api/v1/shops/{shopId}/dashboard` | Owner dashboard: sales, collections, customers, khata, stock, recent bills, daily sales, top products and customers (`report.view`) |
+| GET | `/api/v1/shops/{shopId}/dashboard/me` | The caller's own bills today, this month, recent and 14 days (`bill.create`) |
+| GET | `/api/v1/shops/{shopId}/reports/{sales,products,employees,payments,tax,inventory,khata}` | Reports for `?from&to` (default this month), JSON or `?format=csv` (`report.view`) |
 | GET | `/api/v1/marketplace/shops/{shopId}/payment-qr` | Public payment QR image of a visible, active marketplace shop |
 
 ## Commands
