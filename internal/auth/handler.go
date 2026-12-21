@@ -419,6 +419,8 @@ func mapError(err error) error {
 		return user.PhoneTakenError()
 	case errors.Is(err, invitation.ErrNotFound):
 		return httpx.NotFound("This invitation link is invalid or has already been used.")
+	case errors.Is(err, membership.ErrDuplicate):
+		return httpx.Conflict(httpx.CodeConflict, "You are already a member of this shop.")
 	case errors.Is(err, invitation.ErrExpired):
 		return httpx.NewError(http.StatusBadRequest, CodeInvitationExpired, "This invitation has expired. Ask for a new one.")
 	}

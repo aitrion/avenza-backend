@@ -25,8 +25,12 @@ const TTL = 7 * 24 * time.Hour
 
 // Invitation is the invitations document. The plain token is never stored.
 type Invitation struct {
-	ID                  bson.ObjectID        `bson:"_id"`
-	ShopID              bson.ObjectID        `bson:"shopId"`
+	ID     bson.ObjectID `bson:"_id"`
+	ShopID bson.ObjectID `bson:"shopId"`
+	// MembershipID is the invited membership this invitation activates
+	// (set by staff management and shop onboarding). Without it, accepting
+	// creates or reactivates a membership directly (M1 behaviour).
+	MembershipID        *bson.ObjectID       `bson:"membershipId,omitempty"`
 	Email               string               `bson:"email"`
 	Phone               string               `bson:"phone,omitempty"`
 	Name                string               `bson:"name,omitempty"`
@@ -51,6 +55,27 @@ var (
 	ErrInvalidCredentials = errors.New("invitation: invalid credentials")
 	ErrShopNotFound       = errors.New("invitation: shop not found")
 )
+
+// State is an invitation's status for display.
+type State string
+
+// Invitation states.
+const (
+	StatePending  State = "pending"
+	StateAccepted State = "accepted"
+	StateExpired  State = "expired" // expired or revoked
+)
+
+// StateAt returns the invitation's state at the given time.
+func (i Invitation) StateAt(now time.Time) State {
+	switch {
+	case i.AcceptedAt != nil:
+		return StateAccepted
+	case i.RevokedAt != nil || !now.Before(i.ExpiresAt):
+		return StateExpired
+	}
+	return StatePending
+}
 
 // maxTokenLen bounds tokens accepted from clients (ours are 43 characters).
 const maxTokenLen = 128

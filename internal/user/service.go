@@ -3,6 +3,7 @@ package user
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -246,4 +247,60 @@ func (s *Service) EnsureSuperAdmin(ctx context.Context, email, name, hash string
 		Summary: bson.M{"via": "cli"},
 	})
 	return u, true, nil
+}
+
+// FindByIDs loads several users (password hashes are not loaded).
+func (s *Service) FindByIDs(ctx context.Context, ids []bson.ObjectID) ([]User, error) {
+	return s.repo.FindByIDs(ctx, ids)
+}
+
+// CustomerQuery lists customer accounts for the platform admin.
+type CustomerQuery struct {
+	// Q matches name, email or phone (case-insensitive substring).
+	Q string
+	// StaffIDs are users with a shop membership; they are not customers.
+	StaffIDs    []bson.ObjectID
+	Skip, Limit int64
+}
+
+// maxCustomerQueryLen bounds the search text.
+const maxCustomerQueryLen = 100
+
+// ListCustomers lists users with no platform role and no shop membership.
+func (s *Service) ListCustomers(ctx context.Context, q CustomerQuery) ([]User, int64, error) {
+	text := strings.Join(strings.Fields(q.Q), " ")
+	if len([]rune(text)) > maxCustomerQueryLen {
+		return nil, 0, validation.Field("q", "max", "Must be at most 100 characters.")
+	}
+	return s.repo.ListCustomers(ctx, CustomerFilter{ExcludeIDs: q.StaffIDs, Search: customerSearch(text)}, q.Skip, q.Limit)
+}
+
+// CountCustomers counts customers, optionally only those created since a time.
+func (s *Service) CountCustomers(ctx context.Context, staffIDs []bson.ObjectID, since *time.Time) (int64, error) {
+	return s.repo.CountCustomers(ctx, CustomerFilter{ExcludeIDs: staffIDs, CreatedSince: since})
+}
+
+// customerSearch builds the $or clauses for a customer search. The text is
+// matched literally; a phone-like search also matches without separators.
+func customerSearch(text string) bson.A {
+	if text == "" {
+		return nil
+	}
+	patterns := []string{regexp.QuoteMeta(text)}
+	var digits strings.Builder
+	for _, r := range text {
+		if r >= '0' && r <= '9' {
+			digits.WriteRune(r)
+		}
+	}
+	if d := digits.String(); len(d) >= 4 && len(d) != len(text) {
+		patterns = append(patterns, regexp.QuoteMeta(d))
+	}
+	or := bson.A{}
+	for _, f := range []string{"name", "email", "phone"} {
+		for _, p := range patterns {
+			or = append(or, bson.D{{Key: f, Value: bson.Regex{Pattern: p, Options: "i"}}})
+		}
+	}
+	return or
 }

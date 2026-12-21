@@ -37,3 +37,12 @@ func Field(field, rule, message string) *Error {
 func (e *Error) Add(field, rule, message string) {
 	e.Fields = append(e.Fields, FieldError{Field: field, Rule: rule, Message: message})
 }
+
+// OrNil returns e when it holds field errors, otherwise nil (an untyped
+// nil, so callers can return it as an error safely).
+func (e *Error) OrNil() error {
+	if e == nil || len(e.Fields) == 0 {
+		return nil
+	}
+	return e
+}

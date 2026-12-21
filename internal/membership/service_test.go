@@ -21,7 +21,8 @@ import (
 )
 
 type fakeStore struct {
-	ms []Membership
+	Store // methods not used by these tests panic if called
+	ms    []Membership
 }
 
 func (f *fakeStore) FindActive(_ context.Context, userID, shopID bson.ObjectID) (Membership, error) {
@@ -44,7 +45,7 @@ func (f *fakeStore) ListActiveByUser(_ context.Context, userID bson.ObjectID) ([
 }
 
 func (f *fakeStore) Upsert(_ context.Context, in AddInput, now time.Time) (Membership, error) {
-	m := Membership{ID: bson.NewObjectID(), ShopID: in.ShopID, UserID: in.UserID, Role: in.Role, PermissionOverrides: in.Overrides, Status: StatusActive, JoinedAt: now}
+	m := Membership{ID: bson.NewObjectID(), ShopID: in.ShopID, UserID: in.UserID, Role: in.Role, PermissionOverrides: in.Overrides, Status: StatusActive, JoinedAt: &now}
 	f.ms = append(f.ms, m)
 	return m, nil
 }

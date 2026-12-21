@@ -37,6 +37,7 @@ func (r *Repository) EnsureIndexes(ctx context.Context) error {
 			Options: options.Index().SetName(indexPhone).SetUnique(true).
 				SetPartialFilterExpression(bson.D{{Key: "phone", Value: bson.D{{Key: "$type", Value: "string"}}}}),
 		},
+		{Keys: bson.D{{Key: "createdAt", Value: -1}}, Options: options.Index().SetName("created")},
 	})
 	if err != nil {
 		return fmt.Errorf("user: create indexes: %w", err)
@@ -205,4 +206,72 @@ func mapWriteError(op string, err error) error {
 		}
 	}
 	return fmt.Errorf("user: %s: %w", op, err)
+}
+
+// FindByIDs loads the users with the given IDs. Missing IDs are skipped.
+func (r *Repository) FindByIDs(ctx context.Context, ids []bson.ObjectID) ([]User, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	cur, err := r.coll.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}},
+		options.Find().SetProjection(bson.D{{Key: "passwordHash", Value: 0}}))
+	if err != nil {
+		return nil, fmt.Errorf("user: find: %w", err)
+	}
+	var out []User
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, fmt.Errorf("user: decode: %w", err)
+	}
+	return out, nil
+}
+
+// CustomerFilter selects customer accounts: no platform role, not in
+// ExcludeIDs (shop staff), optionally matching a search or created since a time.
+type CustomerFilter struct {
+	ExcludeIDs   []bson.ObjectID
+	Search       bson.A // $or clauses, already escaped
+	CreatedSince *time.Time
+}
+
+func (f CustomerFilter) bson() bson.D {
+	filter := bson.D{{Key: "platformRole", Value: bson.D{{Key: "$exists", Value: false}}}}
+	if len(f.ExcludeIDs) > 0 {
+		filter = append(filter, bson.E{Key: "_id", Value: bson.D{{Key: "$nin", Value: f.ExcludeIDs}}})
+	}
+	if len(f.Search) > 0 {
+		filter = append(filter, bson.E{Key: "$or", Value: f.Search})
+	}
+	if f.CreatedSince != nil {
+		filter = append(filter, bson.E{Key: "createdAt", Value: bson.D{{Key: "$gte", Value: *f.CreatedSince}}})
+	}
+	return filter
+}
+
+// ListCustomers returns one page of customers, newest first, and the total.
+func (r *Repository) ListCustomers(ctx context.Context, f CustomerFilter, skip, limit int64) ([]User, int64, error) {
+	filter := f.bson()
+	total, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("user: count: %w", err)
+	}
+	cur, err := r.coll.Find(ctx, filter, options.Find().
+		SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetSkip(skip).SetLimit(limit).
+		SetProjection(bson.D{{Key: "passwordHash", Value: 0}}))
+	if err != nil {
+		return nil, 0, fmt.Errorf("user: list: %w", err)
+	}
+	var out []User
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, 0, fmt.Errorf("user: decode: %w", err)
+	}
+	return out, total, nil
+}
+
+// CountCustomers counts customers matching the filter.
+func (r *Repository) CountCustomers(ctx context.Context, f CustomerFilter) (int64, error) {
+	n, err := r.coll.CountDocuments(ctx, f.bson())
+	if err != nil {
+		return 0, fmt.Errorf("user: count: %w", err)
+	}
+	return n, nil
 }

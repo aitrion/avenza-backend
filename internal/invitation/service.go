@@ -28,6 +28,8 @@ type Store interface {
 	Consume(ctx context.Context, id bson.ObjectID, now time.Time) (bool, error)
 	Unconsume(ctx context.Context, id bson.ObjectID, at time.Time) error
 	SetAcceptedBy(ctx context.Context, id, userID bson.ObjectID) error
+	LatestByMemberships(ctx context.Context, ids []bson.ObjectID) (map[bson.ObjectID]Invitation, error)
+	RevokeForMembership(ctx context.Context, shopID, membershipID bson.ObjectID, now time.Time) error
 }
 
 // Users is what acceptance needs from the user module.
@@ -39,9 +41,10 @@ type Users interface {
 	PhoneAvailable(ctx context.Context, rawPhone string, except bson.ObjectID) error
 }
 
-// Memberships adds the invited membership.
+// Memberships adds or activates the invited membership.
 type Memberships interface {
 	AddMember(ctx context.Context, in membership.AddInput) (membership.Membership, error)
+	ActivateInvited(ctx context.Context, shopID, id, userID bson.ObjectID) (membership.Membership, error)
 }
 
 // Shops provides shop names.
@@ -99,6 +102,9 @@ type CreateInput struct {
 	Role      membership.Role
 	Overrides membership.Overrides
 	InvitedBy bson.ObjectID
+	// MembershipID links the invitation to an invited membership, which
+	// acceptance activates (keeping that membership's role and overrides).
+	MembershipID *bson.ObjectID
 }
 
 // Created is the result of Create. EmailSent is false when delivery failed
@@ -144,7 +150,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Created, error) {
 	}
 	now := s.now()
 	inv := Invitation{
-		ID: bson.NewObjectID(), ShopID: in.ShopID, Email: email, Phone: phone, Name: strings.TrimSpace(in.Name),
+		ID: bson.NewObjectID(), ShopID: in.ShopID, MembershipID: in.MembershipID, Email: email, Phone: phone, Name: strings.TrimSpace(in.Name),
 		Role: in.Role, PermissionOverrides: normalizeOverrides(in.Overrides), TokenHash: hashToken(token),
 		InvitedBy: in.InvitedBy, ExpiresAt: now.Add(TTL), CreatedAt: now,
 	}
@@ -338,9 +344,16 @@ func (s *Service) Accept(ctx context.Context, in AcceptInput) (user.User, error)
 	}
 	u, err := s.applyAccount(ctx, existing, found, verified, account, phone)
 	if err == nil {
-		_, err = s.Memberships.AddMember(ctx, membership.AddInput{
-			ShopID: inv.ShopID, UserID: u.ID, Role: inv.Role, Overrides: inv.PermissionOverrides, InvitedBy: &inv.InvitedBy,
-		})
+		if inv.MembershipID != nil {
+			_, err = s.Memberships.ActivateInvited(ctx, inv.ShopID, *inv.MembershipID, u.ID)
+			if errors.Is(err, membership.ErrNotFound) {
+				err = ErrNotFound // the invite was cancelled (membership disabled) meanwhile
+			}
+		} else {
+			_, err = s.Memberships.AddMember(ctx, membership.AddInput{
+				ShopID: inv.ShopID, UserID: u.ID, Role: inv.Role, Overrides: inv.PermissionOverrides, InvitedBy: &inv.InvitedBy,
+			})
+		}
 	}
 	if err != nil {
 		if uerr := s.Store.Unconsume(context.WithoutCancel(ctx), inv.ID, consumedAt); uerr != nil {
@@ -375,3 +388,17 @@ func (s *Service) applyAccount(ctx context.Context, existing user.User, found, v
 		return s.Users.CreateActive(ctx, account)
 	}
 }
+
+// LatestByMemberships returns the newest invitation of each membership.
+func (s *Service) LatestByMemberships(ctx context.Context, ids []bson.ObjectID) (map[bson.ObjectID]Invitation, error) {
+	return s.Store.LatestByMemberships(ctx, ids)
+}
+
+// RevokeForMembership revokes the membership's open invitations (when an
+// invited employee is disabled, the link stops working).
+func (s *Service) RevokeForMembership(ctx context.Context, shopID, membershipID bson.ObjectID) error {
+	return s.Store.RevokeForMembership(ctx, shopID, membershipID, s.now())
+}
+
+// Now is the service clock (for deriving invitation states consistently).
+func (s *Service) Now() time.Time { return s.now() }

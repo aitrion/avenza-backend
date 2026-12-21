@@ -96,3 +96,30 @@ func TestAllPermissionsSortedAndKnown(t *testing.T) {
 		t.Error("IsKnown(nope) = true")
 	}
 }
+
+func TestEmployeeToggles(t *testing.T) {
+	seen := map[string]bool{}
+	for _, tg := range EmployeeToggles {
+		if !IsKnown(tg.Key) || tg.Label == "" || tg.Description == "" || seen[tg.Key] {
+			t.Errorf("bad toggle %+v", tg)
+		}
+		seen[tg.Key] = true
+		if got := slices.Contains(DefaultPermissions(RoleEmployee), tg.Key); got != tg.DefaultOn {
+			t.Errorf("%s defaultOn = %v, but employee default = %v", tg.Key, tg.DefaultOn, got)
+		}
+		// Toggles must never expose owner-only management permissions.
+		for _, forbidden := range []string{PermStaffManage, PermShopSettingsTax, PermShopSettingsInvoice, PermShopSettingsPayment, PermShopUpdate, PermBillCancel, PermKhataManage, PermReportView} {
+			if tg.Key == forbidden {
+				t.Errorf("%s must not be an employee toggle", forbidden)
+			}
+		}
+	}
+	for _, key := range []string{PermCustomerCreate, PermBillDiscount} {
+		if !seen[key] {
+			t.Errorf("toggle %s missing", key)
+		}
+	}
+	if _, ok := ToggleByKey(PermStaffManage); ok {
+		t.Error("ToggleByKey found a non-toggle")
+	}
+}

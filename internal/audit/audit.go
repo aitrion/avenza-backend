@@ -29,6 +29,28 @@ const (
 	ActionSuperAdminCreated    = "user.super_admin_created"
 )
 
+// Actions recorded from M2.
+const (
+	ActionShopCreated                = "shop.created"
+	ActionShopUpdated                = "shop.updated"
+	ActionShopSuspended              = "shop.suspended"
+	ActionShopActivated              = "shop.activated"
+	ActionShopOwnerInviteResent      = "shop.owner_invite_resent"
+	ActionShopProfileUpdated         = "shop.profile_updated"
+	ActionShopTaxSettingsUpdated     = "shop.tax_settings_updated"
+	ActionShopInvoiceSettingsUpdated = "shop.invoice_settings_updated"
+	ActionShopMarketplaceUpdated     = "shop.marketplace_updated"
+	ActionShopPaymentSettingsUpdated = "shop.payment_settings_updated"
+	ActionShopPaymentQRUpdated       = "shop.payment_qr_updated"
+	ActionShopPaymentQRRemoved       = "shop.payment_qr_removed"
+	ActionStaffInvited               = "staff.invited"
+	ActionStaffPermissionsUpdated    = "staff.permissions_updated"
+	ActionStaffDisabled              = "staff.disabled"
+	ActionStaffEnabled               = "staff.enabled"
+	ActionStaffInviteResent          = "staff.invite_resent"
+	ActionPlatformSettingsUpdated    = "platform.settings_updated"
+)
+
 // Actor is who performed the action.
 type Actor struct {
 	UserID         bson.ObjectID `bson:"userId"`
@@ -70,6 +92,7 @@ func (r *Repository) EnsureIndexes(ctx context.Context) error {
 	_, err := r.coll.Indexes().CreateMany(ctx, []mongo.IndexModel{
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "createdAt", Value: -1}}, Options: options.Index().SetName("shop_created")},
 		{Keys: bson.D{{Key: "actor.userId", Value: 1}, {Key: "createdAt", Value: -1}}, Options: options.Index().SetName("actor_created")},
+		{Keys: bson.D{{Key: "createdAt", Value: -1}}, Options: options.Index().SetName("created")},
 	})
 	if err != nil {
 		return fmt.Errorf("audit: create indexes: %w", err)
@@ -83,6 +106,33 @@ func (r *Repository) Insert(ctx context.Context, e Entry) error {
 		return fmt.Errorf("audit: insert: %w", err)
 	}
 	return nil
+}
+
+// ListFilter narrows an audit log listing.
+type ListFilter struct {
+	ShopID *bson.ObjectID
+}
+
+// List returns one page of entries, newest first, and the total count.
+func (r *Repository) List(ctx context.Context, f ListFilter, skip, limit int64) ([]Entry, int64, error) {
+	filter := bson.D{}
+	if f.ShopID != nil {
+		filter = append(filter, bson.E{Key: "shopId", Value: *f.ShopID})
+	}
+	total, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("audit: count: %w", err)
+	}
+	cur, err := r.coll.Find(ctx, filter, options.Find().
+		SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).SetSkip(skip).SetLimit(limit))
+	if err != nil {
+		return nil, 0, fmt.Errorf("audit: list: %w", err)
+	}
+	var out []Entry
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, 0, fmt.Errorf("audit: decode: %w", err)
+	}
+	return out, total, nil
 }
 
 // Store is the persistence the service needs.

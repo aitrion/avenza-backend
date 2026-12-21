@@ -28,6 +28,7 @@ const (
 	PermShopUpdate          = "shop.update"
 	PermShopSettingsTax     = "shop.settings.tax"
 	PermShopSettingsInvoice = "shop.settings.invoice"
+	PermShopSettingsPayment = "shop.settings.payment"
 	PermStaffView           = "staff.view"
 	PermStaffManage         = "staff.manage"
 	PermCatalogView         = "catalog.view"
@@ -54,7 +55,7 @@ const (
 
 // AllPermissions lists every shop permission, sorted.
 var AllPermissions = sortedCopy([]string{
-	PermShopView, PermShopUpdate, PermShopSettingsTax, PermShopSettingsInvoice,
+	PermShopView, PermShopUpdate, PermShopSettingsTax, PermShopSettingsInvoice, PermShopSettingsPayment,
 	PermStaffView, PermStaffManage,
 	PermCatalogView, PermCatalogManage, PermCatalogCostView,
 	PermInventoryView, PermInventoryStockIn, PermInventoryAdjust,
@@ -72,6 +73,39 @@ var employeeDefaults = sortedCopy([]string{
 	PermCustomerView, PermCustomerCreate,
 	PermKhataView,
 })
+
+// Toggle is a permission an owner may switch on or off for one employee
+// (the employee permission editor). Only these keys may appear in an
+// employee's overrides, so staff management can never grant anything else.
+type Toggle struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	// DefaultOn is whether the employee role has it by default.
+	DefaultOn bool `json:"defaultOn"`
+}
+
+// EmployeeToggles lists the employee permission toggles, in display order.
+var EmployeeToggles = []Toggle{
+	{
+		Key: PermCustomerCreate, Label: "Add customers",
+		Description: "Create new shop customers while billing.", DefaultOn: true,
+	},
+	{
+		Key: PermBillDiscount, Label: "Give discounts",
+		Description: "Apply discounts and change item prices on bills.", DefaultOn: false,
+	},
+}
+
+// ToggleByKey returns the employee toggle with this key.
+func ToggleByKey(key string) (Toggle, bool) {
+	for _, t := range EmployeeToggles {
+		if t.Key == key {
+			return t, true
+		}
+	}
+	return Toggle{}, false
+}
 
 // DefaultPermissions returns a copy of the role's default permissions.
 // The owner has every shop permission.

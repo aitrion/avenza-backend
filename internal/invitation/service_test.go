@@ -74,6 +74,33 @@ func (f *fakeStore) SetAcceptedBy(_ context.Context, id, uid bson.ObjectID) erro
 	return nil
 }
 
+func (f *fakeStore) LatestByMemberships(_ context.Context, ids []bson.ObjectID) (map[bson.ObjectID]Invitation, error) {
+	out := map[bson.ObjectID]Invitation{}
+	for _, i := range f.invs {
+		if i.MembershipID == nil {
+			continue
+		}
+		for _, id := range ids {
+			if *i.MembershipID == id {
+				if cur, ok := out[id]; !ok || !i.CreatedAt.Before(cur.CreatedAt) {
+					out[id] = *i
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeStore) RevokeForMembership(_ context.Context, _, membershipID bson.ObjectID, now time.Time) error {
+	for _, i := range f.invs {
+		if i.MembershipID != nil && *i.MembershipID == membershipID && i.AcceptedAt == nil && i.RevokedAt == nil {
+			t := now
+			i.RevokedAt = &t
+		}
+	}
+	return nil
+}
+
 type fakeUsers struct {
 	byEmail   map[string]*user.User
 	createErr error
@@ -134,8 +161,18 @@ func (f *fakeUsers) PhoneAvailable(_ context.Context, raw string, except bson.Ob
 }
 
 type fakeMembers struct {
-	added []membership.AddInput
-	err   error
+	added       []membership.AddInput
+	activated   []bson.ObjectID
+	err         error
+	activateErr error
+}
+
+func (f *fakeMembers) ActivateInvited(_ context.Context, _, id, _ bson.ObjectID) (membership.Membership, error) {
+	if f.activateErr != nil {
+		return membership.Membership{}, f.activateErr
+	}
+	f.activated = append(f.activated, id)
+	return membership.Membership{}, nil
 }
 
 func (f *fakeMembers) AddMember(_ context.Context, in membership.AddInput) (membership.Membership, error) {
@@ -433,4 +470,59 @@ func TestAcceptFailures(t *testing.T) {
 func wantValidation(want error) bool {
 	var probe *validation.Error
 	return errors.As(want, &probe)
+}
+
+func TestAcceptActivatesInvitedMembership(t *testing.T) {
+	h := newHarness()
+	ctx := context.Background()
+	mid := bson.NewObjectID()
+	if _, err := h.svc.Create(ctx, CreateInput{ShopID: h.shopID, Email: "asha@example.com", Role: membership.RoleEmployee, InvitedBy: bson.NewObjectID(), MembershipID: &mid}); err != nil {
+		t.Fatal(err)
+	}
+	tok := h.mailer.last.Token
+	if _, err := h.svc.Accept(ctx, AcceptInput{Token: tok, Name: "Asha", Password: "a-good-password"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.members.activated) != 1 || h.members.activated[0] != mid || len(h.members.added) != 0 {
+		t.Fatalf("activated %v, added %v; want only the invited membership activated", h.members.activated, h.members.added)
+	}
+	latest, _ := h.svc.LatestByMemberships(ctx, []bson.ObjectID{mid})
+	if latest[mid].StateAt(h.now) != StateAccepted {
+		t.Errorf("state = %s, want accepted", latest[mid].StateAt(h.now))
+	}
+}
+
+func TestAcceptCancelledMembershipUnconsumes(t *testing.T) {
+	h := newHarness()
+	ctx := context.Background()
+	mid := bson.NewObjectID()
+	if _, err := h.svc.Create(ctx, CreateInput{ShopID: h.shopID, Email: "asha@example.com", Role: membership.RoleEmployee, InvitedBy: bson.NewObjectID(), MembershipID: &mid}); err != nil {
+		t.Fatal(err)
+	}
+	h.members.activateErr = membership.ErrNotFound
+	if _, err := h.svc.Accept(ctx, AcceptInput{Token: h.mailer.last.Token, Name: "Asha", Password: "a-good-password"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if h.store.invs[0].AcceptedAt != nil {
+		t.Error("invitation stayed consumed after a failed activation")
+	}
+}
+
+func TestInvitationStateAt(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	tests := []struct {
+		inv  Invitation
+		want State
+	}{
+		{Invitation{ExpiresAt: future}, StatePending},
+		{Invitation{ExpiresAt: now}, StateExpired},
+		{Invitation{ExpiresAt: future, RevokedAt: &past}, StateExpired},
+		{Invitation{ExpiresAt: past, AcceptedAt: &past}, StateAccepted},
+	}
+	for i, tt := range tests {
+		if got := tt.inv.StateAt(now); got != tt.want {
+			t.Errorf("%d: got %s, want %s", i, got, tt.want)
+		}
+	}
 }
