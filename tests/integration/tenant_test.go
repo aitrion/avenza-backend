@@ -136,12 +136,14 @@ func TestIndexes(t *testing.T) {
 		ttl    bool
 	}
 	want := map[string]map[string]idx{
-		"users":             {"email_unique": {unique: true}, "phone_unique": {unique: true}},
+		"users":             {"email_unique": {unique: true}, "phone_unique": {unique: true}, "created": {}},
 		"sessions":          {"token_unique": {unique: true}, "user_revoked": {}, "family": {}, "expires_ttl": {ttl: true}},
 		"otp_verifications": {"destination_purpose_created": {}, "destination_created": {}, "expires_ttl": {ttl: true}},
-		"memberships":       {"user_shop_unique": {unique: true}, "shop_status": {}},
-		"invitations":       {"token_unique": {unique: true}, "shop_email_created": {}},
-		"audit_logs":        {"shop_created": {}, "actor_created": {}},
+		"memberships":       {"user_shop_unique": {unique: true}, "shop_email_unique": {unique: true}, "shop_status": {}, "shop_role": {}},
+		"invitations":       {"token_unique": {unique: true}, "shop_email_created": {}, "membership_created": {}},
+		"audit_logs":        {"shop_created": {}, "actor_created": {}, "created": {}},
+		"shops":             {"slug_unique": {unique: true}, "created": {}, "status_created": {}, "valid_to": {}, "name_ci": {}, "pin_status_visible": {}},
+		"shop_assets":       {"shop_kind_unique": {unique: true}},
 	}
 	for coll, indexes := range want {
 		got := listIndexes(t, e.db.DB().Collection(coll))
@@ -162,6 +164,10 @@ func TestIndexes(t *testing.T) {
 	// The phone index is partial so users without a phone don't collide.
 	if pf := listIndexes(t, e.db.DB().Collection("users"))["phone_unique"]["partialFilterExpression"]; pf == nil {
 		t.Error("users.phone_unique is not partial")
+	}
+	// Invited memberships have no userId, so the user/shop index is partial.
+	if pf := listIndexes(t, e.db.DB().Collection("memberships"))["user_shop_unique"]["partialFilterExpression"]; pf == nil {
+		t.Error("memberships.user_shop_unique is not partial")
 	}
 }
 
