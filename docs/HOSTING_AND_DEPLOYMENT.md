@@ -127,7 +127,7 @@ The live service was created in the Render dashboard. [`render.yaml`](../render.
 
 ## Things that will cost money later
 
-A custom `.in` domain, an always-on API instance, an Atlas dedicated tier with backups, SMS OTP, payment gateway fees, production email volume, monitoring and alerting, and app-store developer accounts.
+A custom `.in` domain, an always-on API instance, an Atlas dedicated tier with backups, SMS OTP, production email volume, monitoring and alerting, and app-store developer accounts.
 
 ## Deferred until needed
 

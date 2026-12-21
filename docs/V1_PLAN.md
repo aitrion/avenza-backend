@@ -110,13 +110,13 @@ Every onboarded shop owner will have a separate login and dashboard. The owner c
 
 **Online Order Management**
 
-- Receive customer product requests and paid orders.
+- Receive customer orders.
 - View order details.
 - Accept or reject orders.
 - Prepare orders.
 - Mark orders ready for pickup or delivery where supported.
 - Mark orders as completed.
-- Manage cancellations and refunds according to payment status.
+- Manage cancellations.
 
 **Reports**
 
@@ -193,7 +193,7 @@ Customers will be able to register on the AVENZA website and use one account acr
 - Browse available products.
 - Add products to cart.
 - Place an order.
-- Pay online through an integrated payment gateway.
+- Pay at the shop on pickup, or cash on delivery where offered (no online payment gateway in V1).
 - Receive order confirmation.
 - Track order status.
 - View order history.
@@ -228,8 +228,8 @@ Customers can view their own balances, but each shop's private Khata records rem
 9. Each shop maintains its own Khata Book.
 10. Employees can view Khata balances but cannot modify or settle them.
 11. Customers can view their bills and balances across all associated shops.
-12. Online customer orders require successful payment verification by the backend.
-13. Stock reservation, order cancellation and refunds must be handled safely.
+12. Online customer orders are confirmed by the shop; payment is collected at pickup or delivery.
+13. Stock reservation and order cancellation must be handled safely.
 14. Shop access must respect validity dates and account status.
 
 ## 6. Technology Stack
@@ -271,7 +271,7 @@ One centralized backend will serve the Super Admin, Business Dashboard, Customer
 | 8     | Billing and A4 PDF invoices                |
 | 9     | Customer management and Khata Book         |
 | 10    | Customer registration and marketplace      |
-| 11    | Online orders and payment gateway          |
+| 11    | Online orders                              |
 | 12    | Reports, testing and security              |
 | 13    | Pilot launch with local shops              |
 | 14    | Flutter customer and business applications |

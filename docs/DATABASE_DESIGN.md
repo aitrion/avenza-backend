@@ -79,7 +79,7 @@ address: { line1?, city?, district, state, pinCode, country: "IN" },
 location?: { type: "Point", coordinates: [lng, lat] },   // optional map position
 validFrom: "YYYY-MM-DD", validTo: "YYYY-MM-DD",          // inclusive, Asia/Kolkata
 status: "pending_setup" | "active" | "suspended",
-marketplace: { visible: bool, acceptsOrders: bool, acceptsRequests: bool },
+marketplace: { visible: bool, acceptsOrders: bool, acceptsRequests: bool /* unused in V1, kept equal to acceptsOrders */, offersDelivery: bool },
 settings: {
   tax: { gstRegistered: bool, pricesIncludeTax: bool },
   invoice: { prefix, footerNote?, resetSequence: "financial_year" | "never" }
@@ -172,9 +172,11 @@ _id: "<shopId>:invoice:<financialYear>", seq
 **`orders`**: line items are embedded. Single shop per order (D14).
 
 ```
-_id, shopId, customerUserId, orderNumber, kind: "paid" | "request",
+_id, shopId, customerUserId, orderNumber,
 status: "placed" | "accepted" | "preparing" | "ready" | "completed" | "rejected" | "cancelled" | "expired",
-paymentStatus: "not_required" | "pending" | "paid" | "refund_pending" | "refunded",
+fulfilment: "pickup" | "delivery", deliveryAddress?,
+payment: { mode: "pay_at_shop" | "cash_on_delivery", status: "pending" | "paid",
+           method: "cash" | "upi" | "card" | "other" | null, paidAt: Date | null },
 items: [{ productId, name, sku, unit, quantity, unitPricePaise, taxRateBps, totalPaise }],
 totals: { subtotalPaise, taxPaise, grandTotalPaise },
 note?, reservationExpiresAt,
@@ -182,17 +184,7 @@ statusHistory: [{ status, at, byUserId?, reason? }],
 billId?, idempotencyKey, createdAt, updatedAt
 ```
 
-**`payments`**: online payments through Razorpay.
-
-```
-_id, shopId, orderId, customerUserId, provider: "razorpay",
-providerOrderId (unique), providerPaymentId?, amountPaise, currency: "INR",
-status: "created" | "captured" | "failed" | "refunded",
-signatureVerifiedAt?, refunds: [{ providerRefundId, amountPaise, status, createdAt }],
-createdAt, updatedAt
-```
-
-An order is paid only after the backend verifies the Razorpay signature (checkout callback) or a signed webhook. Webhooks are processed idempotently by `providerPaymentId`.
+There is no payment gateway in V1 (D14). `payment.mode` is `pay_at_shop` for pickup and `cash_on_delivery` for delivery. The payment stays `pending` until the shop completes the order; completion records `method` and `paidAt` and creates a bill with `orderId`, which fulfils the reserved stock (no second deduction). Any unpaid amount becomes a Khata debit, as for any bill.
 
 ### Platform
 
@@ -219,7 +211,7 @@ categories 1─* products 1─1 inventory
 products 1─* stock_movements *─1 (bills | orders | adjustments)
 shops 1─* shop_customers *─0..1 users
 shop_customers 1─* khata_entries *─0..1 bills
-orders 1─* payments
+orders 0..1─1 bills
 ```
 
 References are by `ObjectId`. MongoDB doesn't enforce them, so **services must validate that every referenced ID belongs to the same `shopId`** before writing. For example, a bill may only contain products from the bill's shop.
@@ -276,7 +268,6 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | orders | `{customerUserId: 1, createdAt: -1}` | customer order history |
 | orders | `{customerUserId: 1, idempotencyKey: 1}` unique | safe retries |
 | orders | `{status: 1, reservationExpiresAt: 1}` | expiry sweeper |
-| payments | `{providerOrderId: 1}` unique; `{providerPaymentId: 1}` unique, partial | signature and webhook idempotency |
 
 ## Critical constraints
 
@@ -312,7 +303,7 @@ Any failure aborts the whole transaction. The unique indexes on `idempotencyKey`
 
 ### Order reservation is released exactly once
 
-A state transition and its stock effect commit together. The order update is conditional on the current status (`{_id, shopId, status: "placed"}` → `"rejected"`), so a reject racing an expiry can't release stock twice. A refund for a paid order is recorded in the same transition.
+A state transition and its stock effect commit together. The order update is conditional on the current status (`{_id, shopId, status: "placed"}` → `"rejected"`), so a reject racing an expiry can't release stock twice. Completion is the same kind of conditional transition: it fulfils the reservation and creates the bill once.
 
 ### Snapshots are immutable
 

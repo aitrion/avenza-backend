@@ -103,7 +103,7 @@ Empty module folders are not created ahead of time. A module is added when its p
 | `catalog` | categories, products | categories, products, SKU/barcode, prices, GST rate, HSN (the PDF's "product" and "category" modules) |
 | `inventory` | inventory, stock_movements | the **only** writer of stock: deduct, reserve, release, adjust, ledger |
 | `billing` | bills, counters | bills, server-side totals, invoice numbering, payment status, cancellation and reversal |
-| `order` | orders, payments | online order lifecycle (state machine), Razorpay payments, reservation expiry, refunds |
+| `order` | orders | online order lifecycle (state machine), pay at shop or cash on delivery (no payment gateway), reservation expiry, bill on completion |
 | `marketplace` | — (read-only) | public discovery: shops by PIN code, catalogue views, price comparison |
 | `reports` | — (read-only) | aggregations over bills, orders, inventory and Khata |
 
@@ -182,7 +182,6 @@ The full hosting plan, URLs, free-tier limits, risks and the phase 1 deploy chec
 |---|---|---|
 | Cloudinary | Product and shop images (signed direct upload from clients) | When images are in scope |
 | SMTP email (Mailpit locally) | OTP, invitations, account notices | M1 |
-| Razorpay (test keys first) | Online order payments | M6 |
 | Firebase Cloud Messaging | Mobile push notifications | With the Flutter apps |
 | **Redis** | Shared rate limiting, caching, temporary data | **Later**, only when running more than one API instance or when caching is needed |
 | Postman | Manual API testing (import `api/openapi.yaml`) | Now |

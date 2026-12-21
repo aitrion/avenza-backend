@@ -20,7 +20,7 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 8 | Billing and A4 PDF invoices | ⬜ | M4 |
 | 9 | Customer management and Khata Book | ⬜ | M4 |
 | 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
-| 11 | Online orders and payment gateway (Razorpay) | ⬜ | M6 |
+| 11 | Online orders | ⬜ | M6 |
 | 12 | Reports, testing and security | ⬜ | M5 (reports); security and tenant tests run in every milestone |
 | 13 | Pilot launch with local shops | ⬜ | after M6 |
 | 14 | Flutter customer and business applications | ⬜ | after the pilot |
@@ -36,7 +36,7 @@ Each milestone is one feature branch per repository, merged into `dev` through a
 | M3 | 7 | Categories, products (SKU, barcode, purchase and selling price, GST rate, HSN), inventory, stock-in and adjustments, movements, low stock | Products, categories, inventory |
 | M4 | 8, 9 | Shop customers, bills (payment status, partial payment, invoice numbering, cancellation and reversal), Khata ledger, bill-to-customer linking | POS bill page, bill list and filters, A4 invoice PDF and print, customers, Khata |
 | M5 | 5, 12 | Shop dashboard aggregates; reports (daily and monthly, product, employee, payment, inventory, pending Khata) | Owner and employee dashboards, reports |
-| M6 | 10, 11 | Marketplace (shops by PIN code, products, price comparison), customer bills and Khata across shops, orders with Razorpay, reservation and refunds; shop order queue | Marketplace, cart, checkout, customer dashboard, shop order queue |
+| M6 | 10, 11 | Marketplace (shops by PIN code, products, price comparison), customer bills and Khata across shops, online orders (pay at shop on pickup or cash on delivery; no payment gateway), stock reservation released exactly once, order completion creates a bill; shop order queue | Marketplace, cart, checkout, customer dashboard, shop order queue |
 
 ## Phase 2: initial setup (done, live)
 
@@ -79,8 +79,8 @@ From section 5 of [V1_PLAN.md](V1_PLAN.md):
 6. Inventory is deducted when a bill is finalised, whatever the payment method, and never twice for the same bill.
 7. Each shop has its own Khata Book. Employees can view balances but cannot change or settle them.
 8. Customers see their own bills and balances across shops, never another customer's.
-9. Online orders count as paid only after the backend verifies the payment.
-10. Stock reservation, cancellation and refunds are handled exactly once.
+9. Online customer orders are confirmed by the shop; payment is collected at pickup or delivery.
+10. Stock reservation and order cancellation are handled exactly once.
 11. Shop access respects validity dates and account status.
 
 How these are enforced: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
@@ -96,7 +96,7 @@ Paid servers, paid MongoDB clusters, paid SMS OTP, paid email infrastructure whe
 | # | Decision | Resolution |
 |---|---|---|
 | 1 | First pilot scope | Full V1: billing, inventory, Khata and the marketplace |
-| 2 | Payment | POS bills record cash, UPI, card or other with paid, partial or pending status. Online orders pay through Razorpay (D14). |
+| 2 | Payment | POS bills record cash, UPI, card or other with paid, partial or pending status. No payment gateway in V1 (D14): online orders are paid at the shop on pickup or cash on delivery, and the shop records the payment method when it completes the order. |
 | 3 | Order stock policy | Reserve at placement; release exactly once on reject, cancel or expiry (D14) |
 | 4 | Employee permissions | Roles `owner` and `employee` with fixed defaults and per-employee overrides (D1, D2) |
 | 8 | Visual direction | AVENZA branding on the jai-mata-di colour system and layouts (D18) |

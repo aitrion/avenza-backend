@@ -52,7 +52,7 @@ Authorisation has two separate scopes:
 | `khata.view` | View Khata balances and entries | ✅ | ✅ |
 | `khata.manage` | Record credit entries and payments | ✅ | ❌ |
 | `order.view` | View the online order queue | ✅ | ❌ |
-| `order.manage` | Accept, reject, prepare, mark ready, complete, cancel and refund orders | ✅ | ❌ |
+| `order.manage` | Accept, reject, prepare, mark ready, cancel and complete orders (recording the payment method at pickup or delivery) | ✅ | ❌ |
 | `report.view` | Sales, product, employee, payment, inventory and Khata reports, and the owner dashboard | ✅ | ❌ |
 | `audit.view` | The shop's audit log | ✅ | ❌ |
 
