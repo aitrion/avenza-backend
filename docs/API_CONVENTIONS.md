@@ -120,7 +120,7 @@ Error (the single shape for every error):
 | `internal_error` | 500 |
 | `service_unavailable` | 503 |
 
-Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee). Planned: `sku_taken`, `barcode_taken`, `insufficient_stock`, `idempotency_key_reused`.
+Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee), `sku_taken`, `barcode_taken`, `category_name_taken` (409, details `[{field, rule: "unique", message}]`), `insufficient_stock` (409, details `{productId, available, reserved, requested}`). Planned: `idempotency_key_reused`.
 
 A concurrent edit that keeps losing the optimistic-concurrency race on a shop returns `409 conflict`; the client can retry.
 
@@ -160,7 +160,7 @@ A concurrent edit that keeps losing the optimistic-concurrency race on a shop re
 
 ## Concurrency
 
-- Updates to editable entities (products, shop settings) will use optimistic concurrency through a `version` field. A stale write gets `409 conflict`. This is introduced with the catalogue module.
+- Products use optimistic concurrency (M3): every product carries `version`, and `PATCH /shops/{shopId}/products/{productId}` must send the version the client last read. A stale version gets `409 conflict`; reload and retry. Shop settings are versioned on the server and retried internally.
 - Stock is never set from a client value. Clients send deltas and reasons, and the server applies them atomically.
 
 ## Request IDs

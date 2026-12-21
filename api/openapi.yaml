@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AVENZA API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
     and the Flutter mobile apps.
@@ -56,6 +56,10 @@ tags:
     description: A shop's own profile and settings (shop-scoped, permission-checked).
   - name: Employees
     description: A shop's owner and employees, invitations and permission toggles.
+  - name: Catalog
+    description: A shop's categories and products (prices, tax, SKU, barcode).
+  - name: Inventory
+    description: Stock-in, adjustments, the stock ledger, summary and low stock.
   - name: Marketplace
     description: Public marketplace data.
 
@@ -1502,6 +1506,492 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorResponse" }
 
+  /shops/{shopId}/categories:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Catalog]
+      operationId: listCategories
+      summary: List the shop's categories
+      description: Ordered by sortOrder, then name. `productCount` counts the category's products of any status.
+      x-auth: user
+      x-permission: catalog.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, archived] }, description: "Empty lists all." }
+      responses:
+        "200":
+          description: The categories.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Category" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    post:
+      tags: [Catalog]
+      operationId: createCategory
+      summary: Create a category
+      description: |
+        The slug is derived from the name and made unique in the shop (`others`, `others-2`). A
+        parent must be an active top-level category of this shop (one level of nesting).
+        `409 category_name_taken` when a category with the same parent already has this name
+        (case-insensitive).
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateCategoryRequest" }
+      responses:
+        "201":
+          description: The category.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CategoryEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409":
+          description: "`category_name_taken` (details name the `name` field)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/categories/{categoryId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CategoryId"
+    patch:
+      tags: [Catalog]
+      operationId: updateCategory
+      summary: Rename, reorder, archive or restore a category
+      description: |
+        A new name regenerates the slug. Archiving keeps the category on its products, but an
+        archived category cannot be chosen for a product.
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateCategoryRequest" }
+      responses:
+        "200":
+          description: The category.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CategoryEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409":
+          description: "`category_name_taken`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/products:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Catalog]
+      operationId: listProducts
+      summary: Search the shop's products
+      description: |
+        `q` matches name, brand, SKU or barcode (case-insensitive substring, at most 100
+        characters). `stock`: `out` = nothing available; `low` = available but at or below the
+        product's threshold; `in` = above the threshold. `purchasePricePaise` is null without
+        `catalog.cost.view`.
+      x-auth: user
+      x-permission: catalog.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: categoryId, in: query, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
+        - { name: stock, in: query, schema: { type: string, enum: [in, low, out] } }
+        - name: sort
+          in: query
+          description: Default `name` (case-insensitive). `stock` sorts by available quantity.
+          schema:
+            type: string
+            enum: [name, -name, -updatedAt, updatedAt, -createdAt, createdAt, stock, -stock, sellingPrice, -sellingPrice]
+            default: name
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of products.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Product" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    post:
+      tags: [Catalog]
+      operationId: createProduct
+      summary: Create a product
+      description: |
+        A blank `sku` is generated from a per-shop counter (`SKU-000123`). SKU (stored upper-case)
+        and barcode are unique per shop: `409 sku_taken` / `barcode_taken`, with the field in
+        `details`. `taxRateBps` defaults to the shop's default rate. `openingStock > 0` writes an
+        `opening` stock movement. The selling price may not exceed the MRP. Only `catalog.manage`
+        is needed (no price permission on create).
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateProductRequest" }
+      responses:
+        "201":
+          description: The product.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/ProductCodeTaken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/products/lookup:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Catalog]
+      operationId: lookupProduct
+      summary: Find a product by exact barcode or SKU
+      description: |
+        For barcode scanners at the POS. Matches the exact barcode first, then the SKU
+        (case-insensitive). Returns products of any status; check `status` before selling.
+      x-auth: user
+      x-permission: catalog.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string, maxLength: 64 } }
+      responses:
+        "200":
+          description: The product.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/products/{productId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/ProductId"
+    get:
+      tags: [Catalog]
+      operationId: getProduct
+      summary: Get a product
+      x-auth: user
+      x-permission: catalog.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The product.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    patch:
+      tags: [Catalog]
+      operationId: updateProduct
+      summary: Edit a product
+      description: |
+        Partial update; absent fields are unchanged and `null` clears an optional field. `version`
+        is required: send the version you last read; if the product changed since, the answer is
+        `409 conflict` (reload and retry). Changing `sellingPricePaise`, `mrpPaise`,
+        `purchasePricePaise` or `taxRateBps` needs `catalog.price.update` (`403 forbidden`
+        otherwise; resending an unchanged value is not a change). A caller without
+        `catalog.cost.view` may not send `purchasePricePaise` at all. Status changes use
+        deactivate/activate; stock changes use stock-in/adjust. Price changes are audited
+        (`product.price_changed`).
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateProductRequest" }
+      responses:
+        "200":
+          description: The product, with `version` increased.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409":
+          description: "`conflict` (stale version), `sku_taken` or `barcode_taken`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/products/{productId}/deactivate:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/ProductId"
+    post:
+      tags: [Catalog]
+      operationId: deactivateProduct
+      summary: Deactivate a product
+      description: Hides it from billing and the marketplace; stock is kept. Audited (`product.deactivated`).
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The inactive product.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+
+  /shops/{shopId}/products/{productId}/activate:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/ProductId"
+    post:
+      tags: [Catalog]
+      operationId: activateProduct
+      summary: Activate an inactive product
+      description: Audited (`product.activated`).
+      x-auth: user
+      x-permission: catalog.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The active product.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+
+  /shops/{shopId}/products/{productId}/stock-in:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/ProductId"
+    post:
+      tags: [Inventory]
+      operationId: stockInProduct
+      summary: Record received stock
+      description: |
+        Adds `quantity` to available stock and writes a `stock_in` movement. A given
+        `purchasePricePaise`, `batchNo` or `expiryDate` becomes the product's current one (and
+        bumps its `version`). Audited (`inventory.stock_in`).
+      x-auth: user
+      x-permission: inventory.stock_in
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StockInRequest" }
+      responses:
+        "200":
+          description: The product with its new stock.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/products/{productId}/adjust:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/ProductId"
+    post:
+      tags: [Inventory]
+      operationId: adjustProductStock
+      summary: Adjust stock (damage, expiry, count, other)
+      description: |
+        Send exactly one of `delta` and `countedQuantity`. `reason: count` uses `countedQuantity`
+        (the movement's delta is counted − available, applied only if available did not change
+        meanwhile); the other reasons use a non-zero `delta`, and `damage`/`expiry` can only
+        remove stock (negative delta). Stock never goes below zero: `409 insufficient_stock` with
+        `details.available`. A count equal to the current stock changes nothing and writes no
+        movement. Writes an `adjust_<reason>` movement. Audited (`inventory.adjusted`).
+      x-auth: user
+      x-permission: inventory.adjust
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdjustStockRequest" }
+      responses:
+        "200":
+          description: The product with its new stock.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProductEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InsufficientStock" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/stock-movements:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Inventory]
+      operationId: listStockMovements
+      summary: The stock ledger
+      description: |
+        Newest first. `from`/`to` are inclusive dates in the shop's timezone (Asia/Kolkata). A
+        `productId` of another shop simply matches nothing. `productName` and `actorName` are
+        snapshots taken when the movement was written.
+      x-auth: user
+      x-permission: inventory.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: productId, in: query, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+        - { name: type, in: query, schema: { $ref: "#/components/schemas/StockMovementType" } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of movements.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/StockMovement" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/inventory/summary:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Inventory]
+      operationId: getInventorySummary
+      summary: Stock summary
+      description: |
+        `products` and `totalUnits` (available + reserved) cover every product; `lowStockCount` and
+        `outOfStockCount` cover active products only. `stockValuePaise` is units on hand × purchase
+        price (products without one count as 0) and is null without `catalog.cost.view`.
+      x-auth: user
+      x-permission: inventory.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/InventorySummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/inventory/low-stock:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Inventory]
+      operationId: listLowStock
+      summary: Active products that are low or out of stock
+      description: Out of stock first, then by available quantity, then name.
+      x-auth: user
+      x-permission: inventory.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: The products.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Product" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1569,6 +2059,16 @@ components:
       in: path
       required: true
       description: The employee row's membershipId.
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    CategoryId:
+      name: categoryId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    ProductId:
+      name: productId
+      in: path
+      required: true
       schema: { type: string, pattern: "^[0-9a-f]{24}$" }
     Page:
       name: page
@@ -1688,6 +2188,7 @@ components:
         - catalog.view
         - catalog.manage
         - catalog.cost.view
+        - catalog.price.update
         - inventory.view
         - inventory.stock_in
         - inventory.adjust
@@ -2257,6 +2758,220 @@ components:
           maxItems: 10
           items: { $ref: "#/components/schemas/AuditEntry" }
 
+    Category:
+      type: object
+      required: [id, name, slug, parentId, sortOrder, status, productCount, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string, description: "Unique in the shop." }
+        parentId: { type: [string, "null"] }
+        sortOrder: { type: integer }
+        status: { type: string, enum: [active, archived] }
+        productCount: { type: integer, description: "Products in this category (any status)." }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CategoryEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Category" }
+
+    CreateCategoryRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        parentId: { type: [string, "null"], description: "An active top-level category of this shop." }
+        sortOrder: { type: integer, minimum: -1000000, maximum: 1000000, default: 0 }
+
+    UpdateCategoryRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        sortOrder: { type: integer, minimum: -1000000, maximum: 1000000 }
+        status: { type: string, enum: [active, archived] }
+
+    ProductUnit:
+      type: string
+      description: Quantities are whole numbers of this unit.
+      enum: [pcs, box, strip, pack, dozen, kg, g, l, ml]
+
+    TaxRateBps:
+      type: integer
+      description: GST rate in basis points.
+      enum: [0, 500, 1200, 1800, 2800]
+
+    Stock:
+      type: object
+      required: [available, reserved, lowStockThreshold, isLow, isOut]
+      properties:
+        available: { type: integer, description: "Can be sold now." }
+        reserved: { type: integer, description: "Held for placed orders (M6)." }
+        lowStockThreshold: { type: integer }
+        isLow: { type: boolean, description: "0 < available <= lowStockThreshold." }
+        isOut: { type: boolean, description: "available == 0. isLow and isOut are never both true." }
+
+    Product:
+      type: object
+      required: [id, name, description, brand, categoryId, categoryName, sku, barcode, unit, packSize,
+                 sellingPricePaise, mrpPaise, purchasePricePaise, taxRateBps, hsnCode, batchNo, expiryDate,
+                 status, marketplaceVisible, stock, version, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        brand: { type: [string, "null"] }
+        categoryId: { type: [string, "null"] }
+        categoryName: { type: [string, "null"] }
+        sku: { type: string }
+        barcode: { type: [string, "null"] }
+        unit: { $ref: "#/components/schemas/ProductUnit" }
+        packSize: { type: [string, "null"], examples: ["500 g", "10 tablets"] }
+        sellingPricePaise: { type: integer, format: int64 }
+        mrpPaise: { type: [integer, "null"], format: int64 }
+        purchasePricePaise:
+          type: [integer, "null"]
+          format: int64
+          description: Null unless the caller has `catalog.cost.view`.
+        taxRateBps: { $ref: "#/components/schemas/TaxRateBps" }
+        hsnCode: { type: [string, "null"] }
+        batchNo: { type: [string, "null"] }
+        expiryDate: { type: [string, "null"], pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$", description: "YYYY-MM" }
+        status: { type: string, enum: [active, inactive] }
+        marketplaceVisible: { type: boolean }
+        stock: { $ref: "#/components/schemas/Stock" }
+        version: { type: integer, description: "Send it back on PATCH (optimistic concurrency)." }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ProductEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Product" }
+
+    CreateProductRequest:
+      type: object
+      required: [name, sellingPricePaise]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 150 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        brand: { type: [string, "null"], maxLength: 80 }
+        categoryId: { type: [string, "null"], description: "An active category of this shop." }
+        sku: { type: [string, "null"], description: "1–40 of A–Z 0–9 . _ / - (stored upper-case). Blank: generated (SKU-000123).", maxLength: 40 }
+        barcode: { type: [string, "null"], description: "3–64 of letters, digits, . _ / -", maxLength: 64 }
+        unit: { allOf: [{ $ref: "#/components/schemas/ProductUnit" }], default: pcs }
+        packSize: { type: [string, "null"], maxLength: 40 }
+        sellingPricePaise: { type: integer, format: int64, minimum: 0, description: "At most mrpPaise when that is set." }
+        mrpPaise: { type: [integer, "null"], format: int64, minimum: 0 }
+        purchasePricePaise: { type: [integer, "null"], format: int64, minimum: 0 }
+        taxRateBps: { allOf: [{ $ref: "#/components/schemas/TaxRateBps" }], description: "Defaults to the shop's default tax rate." }
+        hsnCode: { type: [string, "null"], pattern: "^[0-9]{4,8}$" }
+        batchNo: { type: [string, "null"], maxLength: 40 }
+        expiryDate: { type: [string, "null"], pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" }
+        status: { type: string, enum: [active, inactive], default: active }
+        marketplaceVisible: { type: boolean, default: true }
+        openingStock: { type: integer, minimum: 0, default: 0 }
+        lowStockThreshold: { type: integer, minimum: 0, default: 5 }
+
+    UpdateProductRequest:
+      type: object
+      required: [version]
+      description: Any CreateProductRequest field except status and openingStock, plus the version.
+      properties:
+        version: { type: integer }
+        name: { type: string, minLength: 1, maxLength: 150 }
+        description: { type: [string, "null"], maxLength: 1000 }
+        brand: { type: [string, "null"], maxLength: 80 }
+        categoryId: { type: [string, "null"] }
+        sku: { type: string, maxLength: 40 }
+        barcode: { type: [string, "null"], maxLength: 64 }
+        unit: { $ref: "#/components/schemas/ProductUnit" }
+        packSize: { type: [string, "null"], maxLength: 40 }
+        sellingPricePaise: { type: integer, format: int64, minimum: 0, description: "Needs catalog.price.update to change." }
+        mrpPaise: { type: [integer, "null"], format: int64, minimum: 0, description: "Needs catalog.price.update to change." }
+        purchasePricePaise: { type: [integer, "null"], format: int64, minimum: 0, description: "Needs catalog.price.update to change and catalog.cost.view to send." }
+        taxRateBps: { allOf: [{ $ref: "#/components/schemas/TaxRateBps" }], description: "Needs catalog.price.update to change." }
+        hsnCode: { type: [string, "null"], pattern: "^[0-9]{4,8}$" }
+        batchNo: { type: [string, "null"], maxLength: 40 }
+        expiryDate: { type: [string, "null"], pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" }
+        marketplaceVisible: { type: boolean }
+        lowStockThreshold: { type: integer, minimum: 0 }
+
+    StockInRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: { type: integer, minimum: 1 }
+        purchasePricePaise: { type: [integer, "null"], format: int64, minimum: 0, description: "Becomes the product's purchase price." }
+        batchNo: { type: [string, "null"], maxLength: 40 }
+        expiryDate: { type: [string, "null"], pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$" }
+        note: { type: [string, "null"], maxLength: 500 }
+
+    AdjustStockRequest:
+      type: object
+      required: [reason]
+      description: Exactly one of delta and countedQuantity; `count` uses countedQuantity, the other reasons use delta.
+      properties:
+        reason: { type: string, enum: [damage, expiry, count, other] }
+        delta: { type: integer, not: { const: 0 }, description: "Signed; negative for damage and expiry." }
+        countedQuantity: { type: integer, minimum: 0 }
+        note: { type: [string, "null"], maxLength: 500 }
+
+    StockMovementType:
+      type: string
+      enum: [opening, stock_in, sale, sale_reversal, order_reserve, order_release, order_fulfil,
+             adjust_damage, adjust_expiry, adjust_count, adjust_other, return]
+
+    StockMovement:
+      type: object
+      required: [id, productId, productName, type, availableDelta, reservedDelta, balanceAfter, reservedAfter,
+                 source, reason, note, batchNo, expiryDate, actorName, createdAt]
+      properties:
+        id: { type: string }
+        productId: { type: string }
+        productName: { type: string, description: "Snapshot at the time of the movement." }
+        type: { $ref: "#/components/schemas/StockMovementType" }
+        availableDelta: { type: integer }
+        reservedDelta: { type: integer }
+        balanceAfter: { type: integer, description: "Available stock after this movement." }
+        reservedAfter: { type: integer, description: "Reserved stock after this movement." }
+        source:
+          type: object
+          required: [type, id, label]
+          properties:
+            type: { type: string, enum: [bill, order, adjustment, stock_in, product] }
+            id: { type: [string, "null"] }
+            label: { type: [string, "null"], examples: ["INV/2026-27/00042", "Opening stock"] }
+        reason: { type: [string, "null"], description: "Adjustment reason (damage, expiry, count, other)." }
+        note: { type: [string, "null"] }
+        batchNo: { type: [string, "null"], description: "Stock-in batch." }
+        expiryDate: { type: [string, "null"], description: "Stock-in expiry (YYYY-MM)." }
+        actorName: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+
+    InventorySummary:
+      type: object
+      required: [products, activeProducts, totalUnits, lowStockCount, outOfStockCount, stockValuePaise]
+      properties:
+        products: { type: integer }
+        activeProducts: { type: integer }
+        totalUnits: { type: integer, description: "Available + reserved, all products." }
+        lowStockCount: { type: integer, description: "Active products with 0 < available <= threshold." }
+        outOfStockCount: { type: integer, description: "Active products with nothing available." }
+        stockValuePaise: { type: [integer, "null"], format: int64, description: "Null without catalog.cost.view." }
+
+    InsufficientStockDetails:
+      type: object
+      required: [productId, available, reserved, requested]
+      properties:
+        productId: { type: string }
+        available: { type: integer }
+        reserved: { type: integer }
+        requested: { type: integer }
+
     ErrorResponse:
       type: object
       required: [error]
@@ -2294,6 +3009,9 @@ components:
         Shop access codes (shop-scoped routes): `shop_inactive` 403, `shop_expired` 403.
         Staff and shops: `email_taken` 409 (already a member of this shop),
         `invalid_state_transition` 409.
+        Catalogue and inventory: `sku_taken` 409, `barcode_taken` 409, `category_name_taken` 409
+        (details: `[{field, rule: "unique", message}]`), `insufficient_stock` 409 (details:
+        InsufficientStockDetails).
         New codes may be added; treat unknown codes by HTTP status.
       enum:
         - bad_request
@@ -2321,6 +3039,10 @@ components:
         - shop_expired
         - email_taken
         - invalid_state_transition
+        - sku_taken
+        - barcode_taken
+        - category_name_taken
+        - insufficient_stock
 
     FieldError:
       type: object
@@ -2360,6 +3082,27 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ProductCodeTaken:
+      description: "`sku_taken` or `barcode_taken`; `details` names the field (`sku` or `barcode`)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error:
+              code: sku_taken
+              message: Another product in this shop already uses this SKU.
+              details:
+                - { field: sku, rule: unique, message: Another product in this shop already uses this SKU. }
+    InsufficientStock:
+      description: "`insufficient_stock`: the change would take stock below zero. `details` is InsufficientStockDetails."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error:
+              code: insufficient_stock
+              message: Not enough stock is available.
+              details: { productId: 6762a1f0c2a4b5e8d9f01234, available: 2, reserved: 0, requested: 5 }
     Session:
       description: |
         Signed in. Web clients also receive the rotated refresh token in the `avenza_rt` cookie;
