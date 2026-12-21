@@ -106,26 +106,39 @@ Mandatory at onboarding: `name`, `ownerName`, `owner.email`, `address.pinCode` (
 - **Payment settings** are shown to customers at checkout (M6). Enabling UPI needs a UPI ID or an uploaded QR image; enabling bank transfer needs complete bank details; at least one mode must stay enabled. The QR image itself lives in `shop_assets`; `hasQrImage` mirrors whether it exists. Audit entries for payment changes record only the last 4 digits of the account number and never the full UPI ID.
 - `invoice.resetSequence` from the V1 design is not stored yet; numbering is decided in M4.
 
-**`shop_customers`**: a shop's own customer record. `userId` is set when the phone matches a registered user (D12); most walk-in customers have no account.
+**`shop_customers`**: a shop's own customer record (M4, `internal/customer`). `userId` is set when the phone matches a registered user whose email is verified (D12); most walk-in customers have no account.
 
 ```
-_id, shopId, userId?, name, phone?, email?, address?, notes?,
-stats: { billCount, lifetimeValuePaise, lastPurchaseAt? },
-createdBy, createdAt, updatedAt
+_id, shopId, userId?,                        // linked AVENZA account (D12)
+name, phone? (E.164, unique per shop), email?, address?, gstin?, notes?,
+stats: { billCount, totalBilledPaise, lastPurchaseAt? },       // completed bills only
+khata: { balancePaise, totalDebitPaise, totalPaidPaise, lastEntryAt? },
+createdBy?, createdAt, updatedAt
 ```
 
-A customer's saved PIN code lives on `users` when the marketplace needs it (M6). There is no separate global `customers` collection.
+- `stats` and `khata` are changed only inside the bill, cancel and khata transactions, with `$inc` (and `$max` for the dates), so they commit with the bill or entry that causes them. A cancellation takes the bill back out of `stats` (`lastPurchaseAt` is not moved back).
+- `khata.balancePaise = totalDebitPaise − totalPaidPaise`. A payment is applied with a conditional update (`balancePaise >= amount`), which is what makes `amount_exceeds_balance` race-free. The balance can go below zero only when a manual debit that was already paid is reversed (the shop then owes the customer).
+- **D12 linking.** When a shop customer is created or its phone changes, `userId` is set to the verified user with that phone (or removed). When a user verifies their email, accepts an invitation, or sets, changes or removes their phone, every shop customer with that phone, in every shop, is linked to them, and their customers with a different phone are unlinked (`customer.Linker`, called through the user module's `PhoneLinker` interface; best effort, logged on failure). Unverified (pending) accounts are never linked.
+- A customer's saved PIN code lives on `users` (M6). There is no separate global `customers` collection.
 
-**`khata_entries`**: append-only, per shop, per shop customer (D11).
+**`khata_entries`**: append-only, per shop, per shop customer (D11, M4, `internal/khata`).
 
 ```
-_id, shopId, shopCustomerId, type: "debit" | "payment",
-amountPaise (> 0), billId?,                  // debit from a bill due, or payment allocated to a bill
-method?: "cash" | "upi" | "card" | "other",  // payments only
-note?, createdBy, requestId, createdAt
+_id, shopId, shopCustomerId,
+type: "debit" | "payment" | "reversal",
+amountPaise (> 0),                           // the type gives the direction
+method?: "cash" | "upi" | "card" | "other",  // payments (copied onto their reversals)
+billId?, invoiceNumber?,                     // bill debit; the single bill a payment went to; cancelled bill's reversal
+allocations?: [{ billId, invoiceNumber, amountPaise }],   // how a payment was spread over bill dues
+note?, entryDate: "YYYY-MM-DD" (Asia/Kolkata),
+createdBy: { userId, name }, balanceAfterPaise,
+reversedEntryId?, reversedType?: "debit" | "payment",     // reversals only
+requestId, createdAt
 ```
 
-Balance = sum(debits) − sum(payments). A payment allocated to a bill updates that bill's `payment.paidPaise` and `payment.status` in the same transaction. Entries are never edited; a mistake is corrected with an opposite entry.
+- **Debits** come from a bill's due (written in the bill transaction, `billId` set) or a manual credit sale. **Payments** are allocated to a named bill or, without one, to the customer's oldest unpaid completed bills first (by bill date); each allocated bill's `payment.paidPaise`, `duePaise` and `status` change in the same transaction. Any rest reduces what is owed through manual debits.
+- **Reversals** undo a manual debit or a payment (a reversed payment re-opens the bill dues it paid). Bill debits are reversed only by cancelling the bill, which writes a reversal of the bill's remaining due. A payment allocated to a since-cancelled bill can't be reversed. The partial unique index on `{shopId, reversedEntryId}` makes "reversed at most once" hold even under concurrency. Entries are never edited or deleted.
+- Each entry and the customer's balance change commit together (`khata.Ledger.Post` inside a transaction); `balanceAfterPaise` is the balance returned by that update.
 
 ### Catalogue and inventory
 
@@ -185,27 +198,41 @@ _id: "{shopId}:{name}", shopId, name ("sku"; later invoice and order sequences),
 
 ### Billing and orders
 
-**`bills`**: line items are **embedded**, not stored in a separate `bill_items` collection (see the decision below). Bills are finalised on create (D10).
+**`bills`**: line items are **embedded**, not stored in a separate `bill_items` collection (see the decision below). Bills are final on create (D10). M4, `internal/billing`.
 
 ```
-_id, shopId, invoiceNumber (e.g. "AVZ/2026-27/000123"), invoiceSeq, financialYear,
-status: "completed" | "cancelled",
-customer?: { shopCustomerId?, name?, phone? }          // snapshot
-items: [{ productId, name, sku, barcode?, hsnCode?, unit, quantity, unitPricePaise, discountPaise,
-          taxRateBps, taxablePaise, cgstPaise, sgstPaise, totalPaise }]   // immutable snapshot
-totals: { subtotalPaise, discountPaise, taxPaise, roundOffPaise, grandTotalPaise },
-taxBreakdown: [{ rateBps, taxablePaise, cgstPaise, sgstPaise }],
-payment: { method: "cash" | "upi" | "card" | "other", paidPaise,
-           status: "paid" | "partial" | "pending", reference? },
-khataEntryId?,                                         // debit created for the unpaid remainder
-idempotencyKey, createdBy, cancelledBy?, cancelReason?, cancelledAt?, createdAt, updatedAt
+_id, shopId, invoiceNumber ("INV/2026-27/00042"), invoiceSeq, financialYear ("2026-27"),
+billDate: "YYYY-MM-DD" (Asia/Kolkata), status: "completed" | "cancelled",
+customer: { shopCustomerId?, name, phone?, address?, gstin? },          // snapshot
+items: [{ productId, name, sku, barcode?, hsnCode?, unit, packSize?, batchNo?, expiryDate?,
+          quantity, freeQuantity, unitPricePaise, mrpPaise?, listPricePaise, discountPaise,
+          taxRateBps, taxablePaise, taxPaise, cgstPaise, sgstPaise, totalPaise }],   // immutable snapshot
+totals: { subtotalPaise, discountPaise, taxablePaise, taxPaise, cgstPaise, sgstPaise, roundOffPaise, grandTotalPaise },
+taxBreakdown: [{ rateBps, taxablePaise, cgstPaise, sgstPaise, taxPaise }],
+discount?: { type: "amount" | "percent", value },                      // paise or bps
+payment: { method: "cash" | "upi" | "card" | "other", paidPaise, duePaise,
+           status: "paid" | "partial" | "pending", reference?, paidAtBillPaise },
+seller: { name, address, phone?, email?, gstin?, invoice: { footerNote?, termsText?, showGstBreakup },
+          payment: { upiId?, upiName?, hasQrImage, bank? } },           // shop snapshot
+gstRegistered, pricesIncludeTax,                                       // tax mode used
+createdBy: { userId, name }, notes?,
+cancelledBy?: { userId, name }, cancelReason?, cancelledAt?,
+orderId?,                                                              // M6: bill that completes an order
+khataEntryId?,                                                         // debit written for the due
+idempotencyKey, requestHash, requestId, createdAt, updatedAt
 ```
 
-**`counters`**: atomic per-shop sequences.
+- `payment.paidPaise`, `duePaise` and `status` change only when khata payments are allocated to the bill or such a payment is reversed (conditional pipeline update: completed bills only, never below 0 or above the total). `paidAtBillPaise` keeps what was paid at the counter. Everything else is immutable except the cancel fields.
+- `requestHash` is the SHA-256 of the create request body: a retry with the same `Idempotency-Key` and the same body returns the bill; a different body gets `409 idempotency_key_reused`.
+- Calculation rules (integer paise, half-up rounding): see the `createBill` operation in `api/openapi.yaml` and `internal/billing/calc.go`.
+
+**`counters`**: atomic per-shop sequences (`internal/counter`).
 
 ```
-_id: "<shopId>:invoice:<financialYear>", seq
+_id: "<shopId>:<name>", shopId, name, seq, updatedAt
 ```
+
+Names: `sku` (generated SKUs, M3) and `invoice:<financialYear>` (bills, M4; e.g. `invoice:2026-27`, so numbering restarts every April). The invoice counter is created outside the transaction (`Ensure`, an upsert with `$setOnInsert`) and incremented inside the bill transaction, so a failed bill rolls the increment back: **invoice numbers have no gaps from failed bills**, and two concurrent bills never share a number (the unique `{shopId, invoiceNumber}` index is the last line of defence).
 
 **`orders`**: line items are embedded. Single shop per order (D14).
 
@@ -261,7 +288,7 @@ Plans and subscriptions are out of scope for V1.
 ```
 users 1─* memberships *─1 shops
 users 1─* sessions
-shops 1─* invitations, categories, products, inventory, bills, orders, audit_logs
+shops 1─* invitations, categories, products, inventory, bills, orders, audit_logs, counters
 shops 1─* shop_assets
 memberships 1─* invitations (membershipId)
 categories 1─* products 1─1 inventory
@@ -312,10 +339,14 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | shops | `{validTo: 1}` | expired and expiring-soon counts |
 | shop_assets | `{shopId: 1, kind: 1}` unique | one asset per kind per shop |
 | shops | `{location: "2dsphere"}` (when distance search is needed) | map discovery |
-| shop_customers | `{shopId: 1, phone: 1}` unique, partial | POS lookup by phone, no duplicates |
-| shop_customers | `{userId: 1, shopId: 1}` partial | a customer's shops, bills and Khata |
-| khata_entries | `{shopId: 1, shopCustomerId: 1, createdAt: -1}` | customer ledger and balance |
-| khata_entries | `{shopId: 1, billId: 1}` partial | bill allocations |
+| shop_customers | `{shopId: 1, phone: 1}` unique, partial (`shop_phone_unique`) | POS lookup by phone, no duplicates per shop |
+| shop_customers | `{phone: 1}` partial | D12 linking across shops |
+| shop_customers | `{userId: 1, shopId: 1}` partial | a customer's shops, bills and Khata (M6) |
+| shop_customers | `{shopId: 1, name: 1}` collation `en`/2; `{shopId: 1, "stats.lastPurchaseAt": -1}`; `{shopId: 1, "khata.balancePaise": -1}`; `{shopId: 1, "khata.lastEntryAt": -1}`; `{shopId: 1, createdAt: -1}` | customer and khata account lists and sorts, pending totals |
+| khata_entries | `{shopId: 1, shopCustomerId: 1, createdAt: -1, _id: -1}` | customer ledger, newest first |
+| khata_entries | `{shopId: 1, billId: 1}` partial | entries of a bill |
+| khata_entries | `{shopId: 1, reversedEntryId: 1}` unique, partial (`shop_reversed_unique`) | an entry is reversed at most once |
+| khata_entries | `{shopId: 1, type: 1, entryDate: 1}`; `{shopId: 1, createdAt: -1}` | collections this month, reports |
 | categories | `{shopId: 1, slug: 1}` unique (`shop_slug_unique`) | slug per shop |
 | categories | `{shopId: 1, status: 1, sortOrder: 1}` | category list |
 | categories | `{shopId: 1, parentId: 1, name: 1}` collation `en`/2 | sibling name check |
@@ -330,10 +361,12 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | stock_movements | `{shopId: 1, type: 1, createdAt: -1}` | type filter, reports |
 | stock_movements | `{shopId: 1, "source.type": 1, "source.id": 1}` | reversal and idempotency checks |
 | counters | `{shopId: 1}` (documents addressed by `_id`) | per-shop maintenance |
-| bills | `{shopId: 1, invoiceNumber: 1}` unique | invoice uniqueness |
-| bills | `{shopId: 1, idempotencyKey: 1}` unique | safe retries |
-| bills | `{shopId: 1, createdAt: -1}`; `{shopId: 1, createdBy: 1, createdAt: -1}` | bill lists, employee history, reports |
-| bills | `{"customer.shopCustomerId": 1, createdAt: -1}` partial | customer bill history |
+| bills | `{shopId: 1, invoiceNumber: 1}` unique (`shop_invoice_unique`) | invoice uniqueness |
+| bills | `{shopId: 1, idempotencyKey: 1}` unique (`shop_idempotency_unique`) | safe retries |
+| bills | `{shopId: 1, createdAt: -1, _id: -1}`; `{shopId: 1, "createdBy.userId": 1, createdAt: -1}` | bill lists, employee's own bills, reports |
+| bills | `{shopId: 1, "customer.shopCustomerId": 1, billDate: 1, createdAt: 1}` partial | customer bill history, oldest-due-first allocation |
+| bills | `{shopId: 1, billDate: -1}`; `{shopId: 1, "totals.grandTotalPaise": -1}` | date filters and reports (M5), sort by amount |
+| bills | `{shopId: 1, orderId: 1}` partial | the bill of an order (M6) |
 | orders | `{shopId: 1, status: 1, createdAt: -1}` | shop order queue |
 | orders | `{customerUserId: 1, createdAt: -1}` | customer order history |
 | orders | `{customerUserId: 1, idempotencyKey: 1}` unique | safe retries |
@@ -367,16 +400,15 @@ Implemented in `internal/inventory` (M3):
 
 ### Bill creation is one transaction
 
-1. Check the idempotency key. If it was already processed, return the stored bill.
-2. Load products (filtered by `shopId`) and calculate the totals on the server.
-3. Conditionally decrement inventory for each item.
-4. Insert the stock movements.
-5. `$inc` the invoice counter (`findOneAndUpdate`, upsert, return after).
-6. Insert the bill with its snapshots and payment status.
-7. If part of the bill is unpaid, insert the Khata debit for the shop customer.
-8. Write the audit log, if the action is audited.
+Implemented in `billing.Service.Create` (M4):
 
-Any failure aborts the whole transaction. The unique indexes on `idempotencyKey` and `invoiceNumber` are the final safety net.
+1. Validate the `Idempotency-Key`. If a bill with that key exists in the shop, return it (same request hash) or `409 idempotency_key_reused`.
+2. Outside the transaction: validate the body, load the shop and the products (filtered by `shopId`), reject inactive products, check discount and price permissions, calculate the totals, resolve the customer, and make sure the invoice counter for the financial year exists.
+3. In one transaction (`database.Transactor.InTransaction`, driver `WithTransaction`): `$inc` the invoice counter → create the walk-in shop customer if needed → `inventory.Apply(KindSale)` (conditional decrement of `quantity + freeQuantity` per line and the `sale` movements; Apply joins the session and leaves rollback to the transaction) → khata debit for the due (`khata.Ledger.Post`, balance and entry together) → customer stats → insert the bill.
+4. Any failure aborts everything, including the counter increment. A write conflict with a concurrent bill (the same product or counter) is a `TransientTransactionError`; the driver retries the whole transaction function, which rebuilds every document. A concurrent insert of the same key fails on the unique index and the stored bill is returned as a replay.
+5. Audit entries (bill cancellation, khata writes) are written after commit, never inside the transaction.
+
+Cancellation (`billing.Service.Cancel`) is one transaction too: conditional `completed → cancelled` update, `inventory.Apply(KindSaleReversal)`, khata reversal of the remaining due, customer stats. Khata payments and reversals (`khata.Service`) post the entry and update every allocated bill in one transaction.
 
 ### Order reservation is released exactly once
 
@@ -404,8 +436,8 @@ Multi-document transactions need a replica set:
 
 ## Open decisions (confirm before the relevant milestone)
 
-1. **Invoice numbering reset:** per financial year (common for GST) or never. The prefix is configurable per shop. (M4)
-2. **Tax-inclusive or tax-exclusive prices** per shop, and the invoice types needed (tax invoice or bill of supply). This needs review by a tax professional. (M4)
+1. ~~**Invoice numbering reset.**~~ Decided in M4: per financial year (April–March, Asia/Kolkata, by bill date), `{prefix}/{FY}/{seq}` with at least 5 digits.
+2. **Tax-inclusive or tax-exclusive prices** per shop: implemented in M4 (`settings.tax.pricesIncludeTax`). The invoice type (tax invoice or bill of supply) follows `gstRegistered` on the bill. Still needs review by a tax professional before the pilot.
 3. ~~**Fractional quantities** for weighed goods.~~ Decided for V1 (M3): whole numbers only; loose goods can use `g` or `ml`.
 4. **Order reservation expiry** duration, for example 2 hours after placement if not accepted. (M6)
 5. **Audit log retention period.**

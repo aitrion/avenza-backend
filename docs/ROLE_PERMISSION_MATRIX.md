@@ -45,14 +45,14 @@ Authorisation has two separate scopes:
 | `inventory.adjust` | Damage, expiry and count adjustments | ✅ | ❌ |
 | `bill.create` | Create bills | ✅ | ✅ |
 | `bill.view_own` | View bills the caller created | ✅ | ✅ |
-| `bill.view_all` | View every bill of the shop | ✅ | ❌ |
-| `bill.discount` | Apply line or bill discounts | ✅ | ❌ |
+| `bill.view_all` | View every bill of the shop; set a bill date other than today (never in the future) | ✅ | ❌ |
+| `bill.discount` | Apply a bill discount or change an item's unit price on a bill (an employee toggle, off by default) | ✅ | ❌ |
 | `bill.cancel` | Cancel a bill (reverses stock and Khata) | ✅ | ❌ |
 | `customer.view` | Search and view shop customers | ✅ | ✅ |
 | `customer.create` | Add a shop customer (on by default; the owner can revoke it per employee) | ✅ | ✅ |
 | `customer.manage` | Edit shop customers | ✅ | ❌ |
 | `khata.view` | View Khata balances and entries | ✅ | ✅ |
-| `khata.manage` | Record credit entries and payments | ✅ | ❌ |
+| `khata.manage` | Record manual debits (credit sales) and payments, and reverse them | ✅ | ❌ |
 | `order.view` | View the online order queue | ✅ | ❌ |
 | `order.manage` | Accept, reject, prepare, mark ready, cancel and complete orders (recording the payment method at pickup or delivery) | ✅ | ❌ |
 | `report.view` | Sales, product, employee, payment, inventory and Khata reports, and the owner dashboard | ✅ | ❌ |
@@ -107,6 +107,22 @@ Staff rules enforced by `internal/staff`:
 
 Creating a product needs only `catalog.manage` (its prices are part of creating it). Purchase prices are redacted in every product response, list and summary for callers without `catalog.cost.view`. `catalog.price.update` is part of the owner's defaults, so existing owner memberships have it with no migration (effective permissions are computed per request).
 
+## Shop-scoped routes (M4)
+
+| Route | Permission |
+|---|---|
+| `GET /shops/{shopId}/customers`, `GET .../customers/lookup`, `GET .../customers/{customerId}` | `customer.view` |
+| `POST /shops/{shopId}/customers` | `customer.create` |
+| `PATCH /shops/{shopId}/customers/{customerId}` | `customer.manage` |
+| `GET /shops/{shopId}/customers/{customerId}/bills` | `customer.view`; without `bill.view_all` only bills the caller created are listed |
+| `POST /shops/{shopId}/bills/preview`, `POST /shops/{shopId}/bills` | `bill.create`; plus `bill.discount` for a discount or a unit price different from the selling price, and `bill.view_all` for a `billDate` other than today (`403 forbidden` otherwise). A walk-in customer with a phone becomes a shop customer only when the caller has `customer.create`. |
+| `GET /shops/{shopId}/bills`, `GET .../bills/{billId}` | `bill.view_own` or `bill.view_all`. Without `bill.view_all` the list is forced to `createdBy = caller` (whatever `createdBy` the client sends) and another member's bill is `404`. |
+| `POST /shops/{shopId}/bills/{billId}/cancel` | `bill.cancel` |
+| `GET /shops/{shopId}/khata`, `GET .../khata/summary`, `GET .../customers/{customerId}/khata` | `khata.view` |
+| `POST /shops/{shopId}/customers/{customerId}/khata/debits`, `.../khata/payments`, `POST /shops/{shopId}/khata/entries/{entryId}/reverse` | `khata.manage` |
+
+So with the defaults an employee can bill (at list prices, today, walk-in customers created), see their own bills, look up and add customers and read the khata, but cannot cancel bills, give discounts, edit customers or write the khata. The bill-view check is a route middleware that accepts either permission; the "own bills only" rule is enforced in the billing service, not by the client.
+
 ## Platform (Super Admin)
 
 Every `/admin/*` route requires `platformRole == "super_admin"` (`RequirePlatformRole("super_admin")`); any other signed-in user gets `403 forbidden`. Finer platform permissions are not needed while there is one platform role. Every Super Admin write is audited.
@@ -133,7 +149,7 @@ The Super Admin does not get shop-scoped access by being Super Admin: `/shops/{s
 5. **Owner protection.** A shop always has at least one active owner. The last owner cannot be removed or demoted.
 6. **No privilege escalation.** A user with `staff.manage` cannot grant permissions they do not hold, and cannot change their own permissions.
 7. **Disabled users or memberships** fail on their next shop-scoped request. Existing access tokens expire within 15 minutes, and refresh fails immediately.
-8. **Audited:** staff invitations, permission changes, staff deactivation and reactivation, payment detail changes, product price changes, product deactivation and activation, stock-in, stock adjustments, bill cancellations, Khata payments, tax and invoice setting changes, shop status and validity changes, and all Super Admin actions on shops and users.
+8. **Audited:** staff invitations, permission changes, staff deactivation and reactivation, payment detail changes, product price changes, product deactivation and activation, stock-in, stock adjustments, bill cancellations, Khata payments, manual debits and reversals, tax and invoice setting changes, shop status and validity changes, and all Super Admin actions on shops and users.
 9. **Super Admin support access** to a shop's private data, if ever needed, goes through an explicit, time-limited, audited grant. It is not a default bypass.
 
 ## Required tests

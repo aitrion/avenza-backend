@@ -17,8 +17,8 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 5 | Shop Owner dashboard | ⬜ | M5 |
 | 6 | Employee management | 🟡 backend implemented | M2 |
 | 7 | Product and inventory management | 🟡 backend implemented | M3 |
-| 8 | Billing and A4 PDF invoices | ⬜ | M4 |
-| 9 | Customer management and Khata Book | ⬜ | M4 |
+| 8 | Billing and A4 PDF invoices | 🟡 backend implemented (PDF is generated in the browser) | M4 |
+| 9 | Customer management and Khata Book | 🟡 backend implemented | M4 |
 | 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
 | 11 | Online orders | ⬜ | M6 |
 | 12 | Reports, testing and security | ⬜ | M5 (reports); security and tenant tests run in every milestone |
@@ -102,6 +102,23 @@ Backend implemented on `feature/v1-catalog-inventory` (branched from `feature/v1
 
 Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (categories, products, inventory, stock movements, counters) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (`catalog.price.update`, M3 routes).
 
+## Phases 8 and 9 (M4): billing, customers and Khata
+
+Backend implemented on `feature/v1-billing-khata` (from `dev`).
+
+- [x] Shop customers: create, edit, search by name or phone digits, `hasBalance` filter, sorts (name, last purchase, khata balance), lookup by phone; phone unique per shop (`phone_taken`), stored E.164; purchase stats and khata balance maintained inside the bill and khata transactions
+- [x] D12 linking: a shop customer is linked to the verified AVENZA account with the same phone when it is created or its phone changes, and when a user verifies their email, accepts an invitation, adds or changes a phone (across every shop); unlinked when the phone is removed
+- [x] Bill calculation on the server in integer paise: proportional discount (amount or percent in bps) with the remainder on the largest line, inclusive or exclusive GST per line, CGST/SGST split with the odd paisa to CGST, rounding to the nearest rupee, no tax when not GST-registered; free quantity not charged but taken from stock
+- [x] Bill creation in one MongoDB transaction: per-shop, per-financial-year invoice counter (`INV/2026-27/00042`, no gaps on failure), walk-in customer creation (with `customer.create`), stock decrement through `inventory.Apply` with `sale` movements, bill, khata debit for the due, customer stats; `Idempotency-Key` replay and `idempotency_key_reused`; `customer_required_for_due`; `product_inactive`; discounts and price overrides only with `bill.discount`; other bill dates only with `bill.view_all`
+- [x] Preview (same calculation, nothing saved), bill list with filters and a completed-bills summary, employees see only their own bills
+- [x] Cancel once (`invalid_state_transition` after): `sale_reversal` movements, khata reversal of the remaining due, customer stats corrected, audited
+- [x] Khata: accounts with totals, summary with this month's collections (IST), customer ledger newest first with balance after each entry, manual debits, payments allocated to a bill or FIFO to the oldest unpaid bills (`amount_exceeds_balance`), reversals of manual debits and payments that re-open bill dues; owner-only writes; audited
+- [x] CI runs MongoDB as a single-node replica set (transactions); integration tests fail fast without one
+- [x] OpenAPI 0.5.0 covers every M4 endpoint; unit tests for the calculation engine; integration tests for idempotency, 20 concurrent bills on 10 units, all-or-nothing failures, FIFO payments and reversals, cancel, employee rules, D12 linking and cross-shop isolation
+- [ ] Web: POS bill page, bill list, A4 invoice, customers, khata
+
+Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shop_customers, bills, counters, khata_entries) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (M4 routes).
+
 ## Business rules every phase must respect
 
 From section 5 of [V1_PLAN.md](V1_PLAN.md):
@@ -145,7 +162,7 @@ Paid servers, paid MongoDB clusters, paid SMS OTP, paid email infrastructure whe
 
 | # | Decision | Recommendation | Needed by |
 |---|---|---|---|
-| 5 | Tax-inclusive or exclusive prices; invoice types; numbering reset | Configurable per shop, reviewed by a tax professional | M4 |
+| 5 | Tax-inclusive or exclusive prices; invoice types; numbering reset | Implemented in M4: per-shop `pricesIncludeTax`, numbering restarts every financial year (April–March, by bill date). The invoice title (tax invoice or bill of supply) is a client choice from `gstRegistered` on the bill. Still to be reviewed by a tax professional before the pilot. | Before the pilot |
 | 6 | Customer location | Manual PIN code first, device location optional later | M6 |
 | 7 | Mobile scope | Customer app after the web platform works; business app after the pilot | Phase 14 |
 | 9 | Production transactional email provider and sender domain | Pick before the pilot | Before the pilot |
