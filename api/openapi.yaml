@@ -1,25 +1,71 @@
 openapi: 3.1.0
 info:
   title: AVENZA API
-  version: 0.1.0
+  version: 0.3.0
   description: |
     Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
     and the Flutter mobile apps.
 
     This spec is the contract. Add or change an endpoint here, following
     docs/API_CONVENTIONS.md, before implementing it.
+
+    ## Clients
+    Every request should send `X-Client: web` or `X-Client: mobile`. It decides how the
+    refresh token travels (see AuthSession). A missing or unknown value is treated as web.
+
+    ## Sessions
+    - Access token: JWT HS256, 15 minutes, sent as `Authorization: Bearer <token>`.
+    - Refresh token: opaque, rotated on every use, valid 30 days of inactivity and at most
+      90 days per sign-in. Reusing an already rotated token after a short grace period revokes
+      every session of that sign-in.
+    - Web: the refresh token is only ever in the `avenza_rt` cookie (HttpOnly, SameSite=Lax,
+      Secure outside development, Path=/api/v1/auth). Never in the body.
+    - Mobile: the refresh token is returned in `AuthSession.refreshToken`; store it in secure storage.
+    - On `401 unauthorized` from any endpoint, call `POST /auth/refresh` once, then retry.
+      Failed password checks on change-password return **400** so this logic never fires on them.
+
+    ## Errors
+    Error bodies are `{"error": {"code", "message", "details?", "requestId"}}`. Branch on `code`,
+    never on `message`. Responses with code `rate_limited` or `otp_resend_cooldown` carry a
+    `Retry-After` header (seconds). Request bodies must be `application/json`
+    (`415 unsupported_media_type` otherwise) and unknown fields are ignored.
+
+    ## Authorisation extensions
+    - `x-auth`: `public` (no token), `optional` (Bearer used when present), `user` (any signed-in
+      user) or `super_admin` (platform role).
+    - `x-permission`: the shop permission required on shop-scoped routes
+      (`/shops/{shopId}/...`), checked on the server against the caller's membership in that
+      shop. `null` means the route is not shop-scoped. See docs/ROLE_PERMISSION_MATRIX.md.
 servers:
   - url: http://localhost:8080/api/v1
     description: Local development
+  - url: https://avenza-backend-8k98.onrender.com/api/v1
+    description: Production (browsers reach it through the web app's /api rewrite)
 tags:
   - name: Health
     description: Service and dependency status.
+  - name: Auth
+    description: Registration, email OTP, sign-in, sessions and passwords.
+  - name: Invitations
+    description: Accepting an invitation to join a shop.
+  - name: Me
+    description: The signed-in user's profile and shop memberships.
+  - name: Platform admin
+    description: Super Admin only. Dashboard, shop onboarding and lifecycle, customers, settings, audit log.
+  - name: Shop
+    description: A shop's own profile and settings (shop-scoped, permission-checked).
+  - name: Employees
+    description: A shop's owner and employees, invitations and permission toggles.
+  - name: Marketplace
+    description: Public marketplace data.
 
 paths:
   /health:
     get:
       tags: [Health]
       operationId: getHealth
+      x-auth: public
+      x-permission: null
       summary: Readiness check
       description: |
         Reports API and dependency status. Returns 200 when every dependency is up
@@ -56,6 +102,8 @@ paths:
     get:
       tags: [Health]
       operationId: getLiveness
+      x-auth: public
+      x-permission: null
       summary: Liveness check
       description: Reports only that the process is serving requests. Does not check dependencies.
       responses:
@@ -73,13 +121,1415 @@ paths:
                     properties:
                       status: { type: string, const: ok }
 
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Register a customer account
+      description: |
+        Creates an account in `pending_verification` and emails a 6-digit code (valid 10 minutes).
+        The response is identical whether or not the email is already registered, so it never
+        reveals which emails have accounts:
+        - new email: account created, code sent;
+        - unverified account: the latest registration replaces name, phone and password, and a
+          new code is sent (subject to the resend cooldown);
+        - verified account: the owner gets an "you already have an account" email instead.
+
+        Password rules: 8 to 128 characters and not a common password (field rule `min`, `max`
+        or `common` in `validation_failed` details). Phone: a 10-digit Indian mobile number or
+        `+<country><number>`; stored in E.164.
+      x-auth: public
+      x-permission: null
+      parameters:
+        - $ref: "#/components/parameters/XClient"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "202":
+          $ref: "#/components/responses/OTPSent"
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "409":
+          description: "`phone_taken`: the phone number belongs to another account."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+              example:
+                error: { code: phone_taken, message: This phone number is already linked to another account., requestId: 01J9Z6 }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/verify-email:
+    post:
+      tags: [Auth]
+      operationId: verifyEmail
+      summary: Verify the email code and sign in
+      description: |
+        Activates the account and starts a session. Only the most recent code is accepted;
+        five wrong attempts invalidate it (`otp_attempts_exceeded`).
+      x-auth: public
+      x-permission: null
+      parameters:
+        - $ref: "#/components/parameters/XClient"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerifyEmailRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400":
+          description: "`validation_failed`, `otp_invalid`, `otp_expired` or `otp_attempts_exceeded`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "403":
+          description: "`account_disabled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/resend-otp:
+    post:
+      tags: [Auth]
+      operationId: resendOtp
+      summary: Resend a verification or password-reset code
+      description: |
+        Sends a new code when the account exists and is eligible (unverified for `verify_email`,
+        not disabled for `reset_password`); otherwise does nothing. One request per email and
+        purpose per 60 seconds (`otp_resend_cooldown` with `Retry-After`), applied to every
+        address; at most 5 codes per email per hour.
+      x-auth: public
+      x-permission: null
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResendOtpRequest" }
+      responses:
+        "202": { $ref: "#/components/responses/OTPSent" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429":
+          description: "`otp_resend_cooldown` or `rate_limited`. `Retry-After` gives the wait in seconds."
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in with email or phone and password
+      description: |
+        `identifier` is an email address or a phone number (10-digit Indian mobile or
+        `+<country><number>`). An unknown account and a wrong password both return
+        `invalid_credentials`. After 10 failures for one account in 15 minutes the account
+        is locked for 15 minutes (`rate_limited`); a successful sign-in resets the count.
+        `email_not_verified` and `account_disabled` are only returned after the password
+        was verified.
+      x-auth: public
+      x-permission: null
+      parameters:
+        - $ref: "#/components/parameters/XClient"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401":
+          description: "`invalid_credentials`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "403":
+          description: "`email_not_verified` (send the user to verify; call resend-otp) or `account_disabled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Rotate the refresh token and get a new access token
+      description: |
+        - Web: send **no body and no Content-Type**, with the `avenza_rt` cookie and
+          `X-Requested-With: avenza-web` (CSRF guard; without it the cookie is rejected with 401).
+          The rotated token is set in the cookie.
+        - Mobile: send `{"refreshToken": "..."}`. The rotated token is returned in the body.
+
+        Any failure is `401 unauthorized`; for cookie requests the cookie is also cleared.
+        Sign the user out locally on 401.
+      x-auth: public
+      x-permission: null
+      security:
+        - refreshCookie: []
+        - {}
+      parameters:
+        - $ref: "#/components/parameters/XClient"
+        - $ref: "#/components/parameters/XRequestedWith"
+      requestBody:
+        required: false
+        description: Mobile only. Web clients send no body.
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400":
+          description: "`bad_request`: a body was sent but is not valid JSON."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Sign out of this session
+      description: |
+        Revokes the refresh session (from the cookie, or `{"refreshToken"}` in the body for mobile)
+        and clears the cookie. Always 204, also when the token is missing, unknown or already revoked.
+        The access token stays valid until it expires (at most 15 minutes); drop it on the client.
+      x-auth: public
+      x-permission: null
+      security:
+        - refreshCookie: []
+        - {}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshRequest" }
+      responses:
+        "204":
+          description: Signed out. The cookie is cleared.
+        "400":
+          description: "`bad_request`: a body was sent but is not valid JSON."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /auth/logout-all:
+    post:
+      tags: [Auth]
+      operationId: logoutAll
+      summary: Sign out everywhere
+      description: Revokes every refresh session of the signed-in user and clears the cookie.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: All sessions revoked.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: Email a password-reset code
+      description: |
+        Always 202. When an account exists and is not disabled, a 6-digit reset code is emailed
+        (same cooldown and hourly cap as resend-otp; requests inside the cooldown are silently
+        ignored). Then call reset-password.
+      x-auth: public
+      x-permission: null
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailRequest" }
+      responses:
+        "202": { $ref: "#/components/responses/OTPSent" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Set a new password with a reset code
+      description: |
+        Sets the password, marks the email verified (the code proves ownership; an unverified
+        account becomes active), revokes every session and clears the cookie. Then sign in.
+      x-auth: public
+      x-permission: null
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ResetPasswordRequest" }
+      responses:
+        "204":
+          description: Password changed. All sessions are revoked.
+        "400":
+          description: |
+            `validation_failed` (including the password rules on `newPassword`, checked before the
+            code so a weak password does not use up the code), `otp_invalid`, `otp_expired` or
+            `otp_attempts_exceeded`. A disabled account gets `otp_invalid`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      summary: Change the password
+      description: |
+        Verifies the current password, sets the new one and revokes every other session
+        (the current session stays signed in). A wrong current password is
+        **400** `invalid_credentials`, not 401.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangePasswordRequest" }
+      responses:
+        "204":
+          description: Password changed.
+        "400":
+          description: "`validation_failed` or `invalid_credentials` (current password is wrong)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/invitations/{token}:
+    get:
+      tags: [Invitations]
+      operationId: previewInvitation
+      summary: Preview an invitation
+      description: |
+        Shows who invited the user and decides which form the invite page shows. The link in the
+        invitation email is `${APP_WEB_ORIGIN}/invite/{token}`; invitations are valid 7 days.
+        - `userExists: false`: new account. Ask for name, password and optional phone.
+        - `userExists: true`: a verified account already uses this email. Ask for that account's
+          password (or, if the user is signed in as that account, send the Bearer token instead).
+      x-auth: public
+      x-permission: null
+      parameters:
+        - name: token
+          in: path
+          required: true
+          description: The invitation token from the link. Never logged.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: The invitation is pending and valid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/InvitationPreview" }
+        "400":
+          description: "`invitation_expired`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: "`not_found`: unknown, revoked or already used."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /auth/invitations/accept:
+    post:
+      tags: [Invitations]
+      operationId: acceptInvitation
+      summary: Accept an invitation and sign in
+      description: |
+        Adds the membership described by the invitation and starts a session as the invited account.
+        The token alone never signs anyone into an existing account.
+
+        **New account (`userExists: false`)**: `name` and `password` are required (password rules
+        as in register), `phone` is optional. The account is created active with the email
+        verified (the emailed link proves ownership). If an unverified account exists for the
+        email, it is taken over: name, phone and password are replaced.
+
+        **Existing account (`userExists: true`)**: one of
+        - `password`: the existing account's password. Verified like login: wrong password is
+          `401 invalid_credentials`, and the same per-IP limit and per-account lockout apply
+          (`429 rate_limited`). `name` is ignored; `phone` is saved only if the account has none.
+        - a Bearer access token of the same account (email matches the invitation): no password needed.
+
+        Missing both gives `400 validation_failed` on field `password`.
+      x-auth: optional
+      x-permission: null
+      security:
+        - {}
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/XClient"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AcceptInvitationRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "400":
+          description: "`validation_failed` or `invitation_expired`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "401":
+          description: "`invalid_credentials`: wrong password for the existing account."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "403":
+          description: "`account_disabled`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "404":
+          description: "`not_found`: unknown, revoked or already used."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "409":
+          description: "`phone_taken`: the phone number belongs to another account."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /me:
+    get:
+      tags: [Me]
+      operationId: getMe
+      summary: Get the signed-in user
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The current user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: "`not_found`: the account no longer exists."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    patch:
+      tags: [Me]
+      operationId: updateMe
+      summary: Update name or phone
+      description: |
+        Send only the fields to change. `phone: ""` removes the phone number. Email changes are
+        not supported in V1.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateMeRequest" }
+      responses:
+        "200":
+          description: The updated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: "`phone_taken`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /me/memberships:
+    get:
+      tags: [Me]
+      operationId: listMyMemberships
+      summary: List the shops the user belongs to
+      description: |
+        Active memberships only, with the role and the **effective** permissions (role defaults
+        plus the membership's grants, minus its revokes). Use them to choose where to send the
+        user after sign-in and to show or hide UI; the server checks permissions again on every
+        shop-scoped request.
+
+        Shops that are suspended, not yet valid or past their validity are still listed, with
+        `shopStatus` and `shopValid`, so the UI can explain why the shop cannot be opened.
+        Shop-scoped requests to such a shop return `403 shop_inactive` or `403 shop_expired`.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The user's memberships (possibly empty).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Membership" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /admin/dashboard:
+    get:
+      tags: [Platform admin]
+      operationId: getAdminDashboard
+      summary: Platform overview
+      description: |
+        Shop counts: `active` = status active and not expired; `suspended` = status suspended
+        (any validity); `expired` = `validTo` before today in India, whatever the status (D8), so
+        a suspended and expired shop counts in both; `expiringSoon` = `validTo` between today and
+        today + 30 days. Customers are users with no platform role and no shop membership;
+        `newThisMonth` counts accounts created since the 1st of this month (IST).
+        `recentShops` are the 5 newest shops; `recentActivity` the 10 newest audit entries.
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The dashboard.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminDashboard" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+
+  /admin/shops:
+    get:
+      tags: [Platform admin]
+      operationId: listAdminShops
+      summary: Search shops
+      description: |
+        `q` matches (case-insensitive, literal text) the shop name, owner name, contact and owner
+        phone and email, PIN code and district. A phone typed with spaces also matches its
+        digits. `status=expired` means `validTo` before today (IST).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended, expired] } }
+        - name: sort
+          in: query
+          description: "`-createdAt` (default), `name`, `validTo`; `createdAt`, `-name` and `-validTo` are also accepted."
+          schema: { type: string, enum: [-createdAt, createdAt, name, -name, validTo, -validTo], default: -createdAt }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of shops.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ShopSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+    post:
+      tags: [Platform admin]
+      operationId: createShop
+      summary: Onboard a shop and invite its owner
+      description: |
+        Creates an `active` shop and emails an owner invitation (role `owner`) to `owner.email`
+        (7-day link). The owner appears in the shop's employee list as `invited` until they accept.
+        Validity defaults to today → today + platform `defaultValidityDays`; either bound may be
+        given alone. A window that already ended (`validTo` before today) is rejected. The slug is
+        generated from the name (`-2`, `-3`… on collision) and does not change on rename.
+        `settings.tax.gstRegistered` starts true when a GSTIN is given. Audited (`shop.created`).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateShopRequest" }
+      responses:
+        "201":
+          description: The new shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /admin/shops/{shopId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Platform admin]
+      operationId: getAdminShop
+      summary: Get a shop
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Platform admin]
+      operationId: updateAdminShop
+      summary: Edit a shop
+      description: |
+        Any creation field except `owner`. Omitted fields are unchanged; `null` (or `""`) clears an
+        optional field. Validity dates may be set in the past here (that expires the shop);
+        `validTo` must not be before `validFrom`. Clearing `gstin` turns off GST registration.
+        Audited (`shop.updated`).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateShopRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /admin/shops/{shopId}/suspend:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    post:
+      tags: [Platform admin]
+      operationId: suspendShop
+      summary: Suspend a shop
+      description: |
+        Staff get `403 shop_inactive` on their next shop-scoped request and the shop leaves the
+        marketplace. Audited (`shop.suspended`, with the reason).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 500 }
+      responses:
+        "200":
+          description: The suspended shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /admin/shops/{shopId}/activate:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    post:
+      tags: [Platform admin]
+      operationId: activateShop
+      summary: Lift a suspension
+      description: No body is needed (`{}` is accepted). Audited (`shop.activated`).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The active shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+
+  /admin/shops/{shopId}/resend-invite:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    post:
+      tags: [Platform admin]
+      operationId: resendShopOwnerInvite
+      summary: Email the owner a new invitation link
+      description: Older links stop working. Audited (`shop.owner_invite_resent`).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "202":
+          description: A new invitation was created and emailed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [invitationSent]
+                    properties:
+                      invitationSent: { type: boolean, const: true }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`conflict`: the owner has already accepted."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  /admin/customers:
+    get:
+      tags: [Platform admin]
+      operationId: listCustomers
+      summary: Search customers
+      description: |
+        Users with no platform role and no shop membership (any membership status), newest first.
+        `q` matches name, email or phone (case-insensitive).
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/CustomerSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+
+  /admin/customers/{userId}:
+    get:
+      tags: [Platform admin]
+      operationId: getCustomer
+      summary: Get a customer
+      description: "`404` for unknown users and for users who are not customers (platform admins, shop staff)."
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+      responses:
+        "200":
+          description: The customer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CustomerSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/settings:
+    get:
+      tags: [Platform admin]
+      operationId: getPlatformSettings
+      summary: Get platform settings
+      description: Defaults are returned until settings are first saved.
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The platform settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformSettingsEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+    patch:
+      tags: [Platform admin]
+      operationId: updatePlatformSettings
+      summary: Change platform settings
+      description: Partial update; `null` or `""` clears `supportEmail` / `supportPhone`. Audited.
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePlatformSettingsRequest" }
+      responses:
+        "200":
+          description: The updated settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformSettingsEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /admin/audit-logs:
+    get:
+      tags: [Platform admin]
+      operationId: listAuditLogs
+      summary: Audit log
+      description: Newest first, with actor and shop names resolved. `shopId` narrows to one shop.
+      x-auth: super_admin
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: shopId, in: query, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of audit entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditEntry" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/NotSuperAdmin" }
+
+  /shops/{shopId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Shop]
+      operationId: getShop
+      summary: Get the shop profile and settings
+      x-auth: user
+      x-permission: shop.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    patch:
+      tags: [Shop]
+      operationId: updateShopProfile
+      summary: Edit the shop profile
+      description: |
+        Omitted fields are unchanged; `null` (or `""`) clears an optional field; `address` is
+        merged field by field (`pinCode` cannot be cleared); `location: null` removes the map
+        position. Audited (`shop.profile_updated`).
+      x-auth: user
+      x-permission: shop.update
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateShopProfileRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/settings/tax:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    patch:
+      tags: [Shop]
+      operationId: updateShopTaxSettings
+      summary: Change GSTIN and tax settings
+      description: |
+        `gstRegistered: true` needs a GSTIN (`gstRegistered` field error otherwise). Clearing the
+        GSTIN turns GST registration off. `defaultTaxRateBps` is one of 0, 500, 1200, 1800, 2800.
+        Audited (`shop.tax_settings_updated`).
+      x-auth: user
+      x-permission: shop.settings.tax
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateTaxSettingsRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/settings/invoice:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    patch:
+      tags: [Shop]
+      operationId: updateShopInvoiceSettings
+      summary: Change invoice settings
+      description: |
+        `prefix`: 1–10 characters of A–Z, 0–9, `-` or `/` (lower-case input is upper-cased).
+        `null` or `""` clears `footerNote` / `termsText`. Audited (`shop.invoice_settings_updated`).
+      x-auth: user
+      x-permission: shop.settings.invoice
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateInvoiceSettingsRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/settings/marketplace:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    patch:
+      tags: [Shop]
+      operationId: updateShopMarketplaceSettings
+      summary: Change marketplace options
+      description: The shop is shown on the marketplace only while it is accessible and `visible` is true.
+      x-auth: user
+      x-permission: shop.update
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateMarketplaceSettingsRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/settings/payment:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    patch:
+      tags: [Shop]
+      operationId: updateShopPaymentSettings
+      summary: Change direct-payment options
+      description: |
+        Enabling a mode needs its details: `acceptUpi` needs a UPI ID or an uploaded QR image
+        (`acceptUpi` field error otherwise); `acceptBankTransfer` needs `bank`
+        (`acceptBankTransfer` field error). `bank` replaces the whole account; `null` clears it.
+        `null` or `""` clears `upiId` / `upiName`. Spaces are removed from the account number and
+        the IFSC is upper-cased. Audited (`shop.payment_settings_updated`, field names and the
+        account's last 4 digits only).
+      x-auth: user
+      x-permission: shop.settings.payment
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdatePaymentSettingsRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/settings/payment/qr:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Shop]
+      operationId: getShopPaymentQr
+      summary: Get the payment QR image (staff)
+      description: "The image bytes, for the settings preview and invoices. Sent with `Cache-Control: private, no-cache`."
+      x-auth: user
+      x-permission: shop.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The image.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404":
+          description: "`not_found`: no QR image, or the shop is not visible to the caller."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+    put:
+      tags: [Shop]
+      operationId: putShopPaymentQr
+      summary: Upload the payment QR image
+      description: |
+        JSON with standard base64 data (no `data:` prefix). Decoded size at most 300 KB
+        (307200 bytes); the file's magic bytes must match `contentType`. Replaces any previous
+        image and sets `settings.payment.hasQrImage`. Stored in MongoDB (`shop_assets`).
+        Errors are `400 validation_failed` with field `contentType` (rule `required` / `oneof`)
+        or `dataBase64` (rule `required`, `base64`, `max_size`, `content_type`).
+        Audited (`shop.payment_qr_updated`).
+      x-auth: user
+      x-permission: shop.settings.payment
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UploadQrRequest" }
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "413":
+          description: "`payload_too_large`: the request body exceeds the API's body limit."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+    delete:
+      tags: [Shop]
+      operationId: deleteShopPaymentQr
+      summary: Remove the payment QR image
+      description: |
+        Refused with an `acceptUpi` field error while UPI is on and the QR is its only detail
+        (turn UPI off or add a UPI ID first). Audited (`shop.payment_qr_removed`).
+      x-auth: user
+      x-permission: shop.settings.payment
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The updated shop.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /marketplace/shops/{shopId}/payment-qr:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Marketplace]
+      operationId: getMarketplaceShopPaymentQr
+      summary: Get a shop's payment QR image (public)
+      description: |
+        Only while the shop is on the marketplace (platform `marketplaceEnabled`, the shop
+        `isAccessible`, `marketplace.visible`) and has a QR image; otherwise `404`. This is the
+        URL in `settings.payment.qrImageUrl`. Sent with `Cache-Control: public, max-age=300` and
+        `Cross-Origin-Resource-Policy: cross-origin`.
+      x-auth: public
+      x-permission: null
+      responses:
+        "200":
+          description: The image.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: "public, max-age=300" }
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /shops/{shopId}/employees:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Employees]
+      operationId: listEmployees
+      summary: List the shop's people
+      description: Owners first, then employees by invitation date. Includes invited and disabled rows unless filtered.
+      x-auth: user
+      x-permission: staff.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [invited, active, disabled] } }
+      responses:
+        "200":
+          description: The shop's people.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Employee" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    post:
+      tags: [Employees]
+      operationId: inviteEmployee
+      summary: Invite an employee
+      description: |
+        Creates an `invited` employee row and emails the invitation (7-day link). Accepting
+        activates this row with its current overrides (the owner may change them before then).
+        `overrides` may only use keys from permission-options. `409 email_taken` when the email
+        already belongs to a member of this shop (invited, active or disabled; use enable for a
+        disabled one). Audited (`staff.invited`).
+      x-auth: user
+      x-permission: staff.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InviteEmployeeRequest" }
+      responses:
+        "201":
+          description: The invited employee.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmployeeEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409":
+          description: "`email_taken`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/employees/permission-options:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Employees]
+      operationId: listEmployeePermissionOptions
+      summary: The permission toggles an owner may flip for an employee
+      description: |
+        Only these keys may appear in an employee's overrides. A toggle with `defaultOn: true`
+        is switched off with `revoke`; one with `defaultOn: false` is switched on with `grant`.
+      x-auth: user
+      x-permission: staff.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The toggles, in display order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/PermissionOption" }
+              example:
+                data:
+                  - { key: customer.create, label: Add customers, description: Create new shop customers while billing., defaultOn: true }
+                  - { key: bill.discount, label: Give discounts, description: Apply discounts and change item prices on bills., defaultOn: false }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/employees/{membershipId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/MembershipId"
+    patch:
+      tags: [Employees]
+      operationId: updateEmployeePermissions
+      summary: Change an employee's permission toggles
+      description: |
+        Replaces the overrides. Only permission-options keys are allowed (`validation_failed`
+        otherwise); a key in both lists is rejected; no-ops (granting a default, revoking a
+        non-default) are dropped. Owner rows and your own row give `403 forbidden`.
+        Audited (`staff.permissions_updated`).
+      x-auth: user
+      x-permission: staff.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [overrides]
+              properties:
+                overrides: { $ref: "#/components/schemas/PermissionOverrides" }
+      responses:
+        "200":
+          description: The employee.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmployeeEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/employees/{membershipId}/disable:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/MembershipId"
+    post:
+      tags: [Employees]
+      operationId: disableEmployee
+      summary: Disable an employee or cancel an invitation
+      description: |
+        An active employee's next shop-scoped request fails (`404`); an invited one's link stops
+        working. Owner rows and your own row give `403 forbidden`. Audited (`staff.disabled`).
+      x-auth: user
+      x-permission: staff.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The disabled employee.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmployeeEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+
+  /shops/{shopId}/employees/{membershipId}/enable:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/MembershipId"
+    post:
+      tags: [Employees]
+      operationId: enableEmployee
+      summary: Enable a disabled employee
+      description: |
+        Back to `active`; someone who never accepted goes back to `invited` and gets a new
+        invitation email. Audited (`staff.enabled`).
+      x-auth: user
+      x-permission: staff.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The enabled employee.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmployeeEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+
+  /shops/{shopId}/employees/{membershipId}/resend-invite:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/MembershipId"
+    post:
+      tags: [Employees]
+      operationId: resendEmployeeInvite
+      summary: Email a new invitation link
+      description: Only for `invited` rows; older links stop working. Audited (`staff.invite_resent`).
+      x-auth: user
+      x-permission: staff.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "202":
+          description: A new invitation was emailed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EmployeeEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409":
+          description: "`conflict` (already accepted) or `invalid_state_transition` (disabled)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Short-lived access token. See docs/API_CONVENTIONS.md.
+      description: |
+        Short-lived access token (15 minutes) from AuthSession.accessToken.
+        Claims: `sub` (user ID), `sid` (session family), `pr` (platform role, when set);
+        header `kid` identifies the signing key. Clients must not rely on the claims.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: avenza_rt
+      description: |
+        Web refresh token. HttpOnly, SameSite=Lax, Secure outside development,
+        Path=/api/v1/auth. Set by the server; the web app never reads it. Requests that use it
+        to refresh must also send `X-Requested-With: avenza-web`.
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: { type: integer, minimum: 1 }
+    SetRefreshCookie:
+      description: |
+        Web clients only: `avenza_rt=<token>; Path=/api/v1/auth; HttpOnly; SameSite=Lax; Secure`
+        (Secure outside development). Cleared (expired) on logout, logout-all, reset-password and failed cookie refresh.
+      schema: { type: string }
 
   parameters:
     RequestId:
@@ -88,12 +1538,38 @@ components:
       required: false
       description: Optional client-supplied request ID; echoed in the response header and error bodies.
       schema: { type: string, maxLength: 128 }
+    XClient:
+      name: X-Client
+      in: header
+      required: false
+      description: |
+        `web` or `mobile`. Decides how the refresh token is delivered: mobile gets it in the
+        body, web gets the `avenza_rt` cookie. Missing or unknown values are treated as `web`.
+      schema: { type: string, enum: [web, mobile] }
+    XRequestedWith:
+      name: X-Requested-With
+      in: header
+      required: false
+      description: Required as `avenza-web` when refreshing with the cookie (CSRF guard).
+      schema: { type: string, enum: [avenza-web] }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
       description: Client-generated unique key (UUID v4) for safely retrying create operations.
       schema: { type: string, format: uuid }
+    ShopId:
+      name: shopId
+      in: path
+      required: true
+      description: The shop's ID (24-character hex).
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    MembershipId:
+      name: membershipId
+      in: path
+      required: true
+      description: The employee row's membershipId.
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
     Page:
       name: page
       in: query
@@ -148,6 +1624,639 @@ components:
         totalItems: { type: integer, format: int64 }
         totalPages: { type: integer }
 
+    User:
+      type: object
+      required: [id, name, email, phone, emailVerified, platformRole, status, createdAt]
+      properties:
+        id: { type: string, description: ObjectID hex, examples: [6650f0c2a1b2c3d4e5f60718] }
+        name: { type: string, maxLength: 100 }
+        email: { type: string, format: email, description: Lower-cased. }
+        phone:
+          type: [string, "null"]
+          description: E.164, e.g. +919876543210.
+          examples: ["+919876543210"]
+        emailVerified: { type: boolean }
+        platformRole:
+          type: [string, "null"]
+          enum: [super_admin, null]
+          description: "`super_admin` for platform administrators; otherwise null."
+        status:
+          type: string
+          enum: [pending_verification, active, disabled]
+        createdAt: { type: string, format: date-time }
+
+    AuthSession:
+      type: object
+      required: [accessToken, expiresIn, user]
+      properties:
+        accessToken: { type: string, description: JWT for the Authorization header. }
+        expiresIn: { type: integer, format: int64, description: Access token lifetime in seconds (900)., examples: [900] }
+        user: { $ref: "#/components/schemas/User" }
+        refreshToken:
+          type: string
+          description: |
+            Mobile only (`X-Client: mobile`, or a refresh made with a body token). Web clients
+            receive it in the `avenza_rt` cookie instead and this field is absent.
+
+    Membership:
+      type: object
+      required: [shopId, shopName, role, permissions, shopStatus, shopValid]
+      properties:
+        shopId: { type: string, description: ObjectID hex }
+        shopName: { type: string }
+        role: { type: string, enum: [owner, employee] }
+        permissions:
+          type: array
+          description: Effective permissions, sorted. Owners have every permission.
+          items: { $ref: "#/components/schemas/Permission" }
+        shopStatus: { type: string, enum: [active, suspended, pending_setup] }
+        shopValid:
+          type: boolean
+          description: Today (IST) is within the shop's validity window.
+
+    Permission:
+      type: string
+      description: Shop permission. See docs/ROLE_PERMISSION_MATRIX.md.
+      enum:
+        - shop.view
+        - shop.update
+        - shop.settings.tax
+        - shop.settings.invoice
+        - shop.settings.payment
+        - staff.view
+        - staff.manage
+        - catalog.view
+        - catalog.manage
+        - catalog.cost.view
+        - inventory.view
+        - inventory.stock_in
+        - inventory.adjust
+        - bill.create
+        - bill.view_own
+        - bill.view_all
+        - bill.discount
+        - bill.cancel
+        - customer.view
+        - customer.create
+        - customer.manage
+        - khata.view
+        - khata.manage
+        - order.view
+        - order.manage
+        - report.view
+        - audit.view
+
+    InvitationPreview:
+      type: object
+      required: [email, shopName, role, userExists]
+      properties:
+        email: { type: string, format: email }
+        shopName: { type: string }
+        role: { type: string, enum: [owner, employee] }
+        userExists:
+          type: boolean
+          description: |
+            True when a verified account uses this email: accept needs that account's password
+            or its Bearer token. False: accept creates the account (name and password required).
+        name:
+          type: string
+          description: The name the inviter entered, to prefill the form. May be absent.
+
+    OTPSent:
+      type: object
+      required: [otpSent]
+      properties:
+        otpSent: { type: boolean, const: true }
+
+    RegisterRequest:
+      type: object
+      required: [name, email, phone, password]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 254 }
+        phone:
+          type: string
+          maxLength: 20
+          description: 10-digit Indian mobile (optionally with +91 or 0) or +<country><number>.
+          examples: ["9876543210"]
+        password: { type: string, format: password, minLength: 8, maxLength: 128 }
+
+    VerifyEmailRequest:
+      type: object
+      required: [email, code]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        code: { type: string, pattern: "^[0-9]{6}$" }
+
+    ResendOtpRequest:
+      type: object
+      required: [email, purpose]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        purpose: { type: string, enum: [verify_email, reset_password] }
+
+    LoginRequest:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier:
+          type: string
+          maxLength: 254
+          description: Email address or phone number.
+        password: { type: string, format: password, maxLength: 128 }
+
+    RefreshRequest:
+      type: object
+      properties:
+        refreshToken: { type: string, description: Mobile only. }
+
+    EmailRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+
+    ResetPasswordRequest:
+      type: object
+      required: [email, code, newPassword]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        code: { type: string, pattern: "^[0-9]{6}$" }
+        newPassword: { type: string, format: password, minLength: 8, maxLength: 128 }
+
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, format: password, maxLength: 128 }
+        newPassword: { type: string, format: password, minLength: 8, maxLength: 128 }
+
+    AcceptInvitationRequest:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, maxLength: 128 }
+        name:
+          type: string
+          maxLength: 100
+          description: Required when `userExists` is false.
+        phone:
+          type: string
+          maxLength: 20
+          description: Optional.
+        password:
+          type: string
+          format: password
+          maxLength: 128
+          description: |
+            `userExists: false`: the new account's password (8 to 128 characters, not common).
+            `userExists: true`: the existing account's password, unless a Bearer token of that
+            account is sent.
+
+    UpdateMeRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        phone:
+          type: string
+          maxLength: 20
+          description: New phone number, or an empty string to remove it.
+
+    Address:
+      type: object
+      required: [line1, line2, city, district, state, pinCode]
+      properties:
+        line1: { type: string, maxLength: 200, description: "\"\" when not set." }
+        line2: { type: [string, "null"], maxLength: 200 }
+        city: { type: string, maxLength: 100 }
+        district: { type: string, maxLength: 100 }
+        state: { type: string, maxLength: 100 }
+        pinCode: { type: string, pattern: "^[1-9][0-9]{5}$", examples: ["411001"] }
+
+    Location:
+      type: [object, "null"]
+      required: [lat, lng]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+
+    ShopContact:
+      type: object
+      required: [phone, email]
+      properties:
+        phone: { type: [string, "null"], description: "E.164" }
+        email: { type: [string, "null"], format: email }
+
+    InvitationStatus:
+      type: string
+      enum: [pending, accepted, expired]
+      description: |
+        `pending`: a usable invitation link is out. `accepted`: the person joined. `expired`: the
+        newest link expired or was revoked (send a new one).
+
+    ShopOwner:
+      type: object
+      required: [userId, name, email, phone, invitationStatus]
+      properties:
+        userId: { type: [string, "null"], description: "Set once the owner has accepted." }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: [string, "null"], description: "E.164" }
+        invitationStatus: { $ref: "#/components/schemas/InvitationStatus" }
+
+    BankAccount:
+      type: object
+      required: [accountName, accountNumber, ifsc, bankName, branch]
+      properties:
+        accountName: { type: string, maxLength: 100 }
+        accountNumber: { type: string, pattern: "^[0-9]{9,18}$" }
+        ifsc: { type: string, pattern: "^[A-Z]{4}0[A-Z0-9]{6}$" }
+        bankName: { type: string, maxLength: 100 }
+        branch: { type: [string, "null"], maxLength: 100 }
+
+    PaymentSettings:
+      type: object
+      required: [acceptCash, acceptUpi, acceptBankTransfer, upiId, upiName, hasQrImage, qrImageUrl, bank]
+      properties:
+        acceptCash: { type: boolean, description: "Default true." }
+        acceptUpi: { type: boolean }
+        acceptBankTransfer: { type: boolean }
+        upiId: { type: [string, "null"], examples: [sharma.kirana@okaxis] }
+        upiName: { type: [string, "null"], description: "Payee name shown in UPI apps." }
+        hasQrImage: { type: boolean }
+        qrImageUrl:
+          type: [string, "null"]
+          description: "`/api/v1/marketplace/shops/{shopId}/payment-qr` when an image is set."
+        bank:
+          oneOf:
+            - $ref: "#/components/schemas/BankAccount"
+            - type: "null"
+
+    Shop:
+      type: object
+      required: [id, name, slug, ownerName, contact, gstin, businessType, address, location, validFrom, validTo,
+                 status, isExpired, isAccessible, owner, settings, marketplace, suspendedReason, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string, maxLength: 120 }
+        slug: { type: string, description: "Generated from the name at creation; stable." }
+        ownerName: { type: string }
+        contact: { $ref: "#/components/schemas/ShopContact" }
+        gstin: { type: [string, "null"], examples: [27AAPFU0939F1ZV] }
+        businessType: { type: [string, "null"], maxLength: 60 }
+        address: { $ref: "#/components/schemas/Address" }
+        location: { $ref: "#/components/schemas/Location" }
+        validFrom: { type: string, format: date, description: "Inclusive, Asia/Kolkata." }
+        validTo: { type: string, format: date, description: "Inclusive, Asia/Kolkata." }
+        status: { type: string, enum: [active, suspended] }
+        isExpired: { type: boolean, description: "validTo is before today (IST)." }
+        isAccessible: { type: boolean, description: "Active and today is within the validity window." }
+        owner: { $ref: "#/components/schemas/ShopOwner" }
+        settings:
+          type: object
+          required: [tax, invoice, payment]
+          properties:
+            tax:
+              type: object
+              required: [gstRegistered, pricesIncludeTax, defaultTaxRateBps]
+              properties:
+                gstRegistered: { type: boolean }
+                pricesIncludeTax: { type: boolean, description: "Default true." }
+                defaultTaxRateBps: { type: integer, enum: [0, 500, 1200, 1800, 2800] }
+            invoice:
+              type: object
+              required: [prefix, footerNote, termsText, showGstBreakup]
+              properties:
+                prefix: { type: string, pattern: "^[A-Z0-9/-]{1,10}$", description: "Default INV." }
+                footerNote: { type: [string, "null"], maxLength: 500 }
+                termsText: { type: [string, "null"], maxLength: 2000 }
+                showGstBreakup: { type: boolean, description: "Default true." }
+            payment: { $ref: "#/components/schemas/PaymentSettings" }
+        marketplace:
+          type: object
+          required: [visible, acceptsOrders, acceptsRequests, offersDelivery]
+          properties:
+            visible: { type: boolean }
+            acceptsOrders: { type: boolean }
+            acceptsRequests: { type: boolean, description: "Unused in V1." }
+            offersDelivery: { type: boolean }
+        suspendedReason: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ShopEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Shop" }
+
+    ShopSummary:
+      type: object
+      required: [id, name, ownerName, address, contact, status, isExpired, validFrom, validTo, owner, createdAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        ownerName: { type: string }
+        address:
+          type: object
+          required: [city, district, state, pinCode]
+          properties:
+            city: { type: string }
+            district: { type: string }
+            state: { type: string }
+            pinCode: { type: string }
+        contact: { $ref: "#/components/schemas/ShopContact" }
+        status: { type: string, enum: [active, suspended] }
+        isExpired: { type: boolean }
+        validFrom: { type: string, format: date }
+        validTo: { type: string, format: date }
+        owner:
+          type: object
+          required: [name, email, invitationStatus]
+          properties:
+            name: { type: string }
+            email: { type: string, format: email }
+            invitationStatus: { $ref: "#/components/schemas/InvitationStatus" }
+        createdAt: { type: string, format: date-time }
+
+    AddressInput:
+      type: object
+      required: [pinCode]
+      properties:
+        line1: { type: string, maxLength: 200 }
+        line2: { type: string, maxLength: 200 }
+        city: { type: string, maxLength: 100 }
+        district: { type: string, maxLength: 100 }
+        state: { type: string, maxLength: 100 }
+        pinCode: { type: string, pattern: "^[1-9][0-9]{5}$" }
+
+    AddressPatch:
+      type: object
+      description: Omitted fields are unchanged; null or "" clears (except pinCode).
+      properties:
+        line1: { type: [string, "null"], maxLength: 200 }
+        line2: { type: [string, "null"], maxLength: 200 }
+        city: { type: [string, "null"], maxLength: 100 }
+        district: { type: [string, "null"], maxLength: 100 }
+        state: { type: [string, "null"], maxLength: 100 }
+        pinCode: { type: string, pattern: "^[1-9][0-9]{5}$" }
+
+    LocationInput:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lng: { type: number, minimum: -180, maximum: 180 }
+
+    ContactPatch:
+      type: [object, "null"]
+      description: null clears both; inside, omitted fields are unchanged and null or "" clears.
+      properties:
+        phone: { type: [string, "null"], description: "10-digit Indian number or E.164." }
+        email: { type: [string, "null"], format: email }
+
+    CreateShopRequest:
+      type: object
+      required: [name, ownerName, owner, address]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        ownerName: { type: string, minLength: 2, maxLength: 100 }
+        owner:
+          type: object
+          required: [email]
+          properties:
+            email: { type: string, format: email, description: "Receives the owner invitation." }
+            phone: { type: string, description: "10-digit Indian number or E.164. Becomes a login identifier on acceptance when free." }
+        contact:
+          type: object
+          properties:
+            phone: { type: string }
+            email: { type: string, format: email }
+        gstin: { type: string, description: "15-character GSTIN (upper-cased), e.g. 27AAPFU0939F1ZV." }
+        businessType: { type: string, maxLength: 60 }
+        address: { $ref: "#/components/schemas/AddressInput" }
+        location: { $ref: "#/components/schemas/LocationInput" }
+        validFrom: { type: string, format: date, description: "Default today (IST)." }
+        validTo: { type: string, format: date, description: "Default validFrom + defaultValidityDays; today or later." }
+
+    UpdateShopRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        ownerName: { type: string, minLength: 2, maxLength: 100 }
+        contact: { $ref: "#/components/schemas/ContactPatch" }
+        gstin: { type: [string, "null"] }
+        businessType: { type: [string, "null"], maxLength: 60 }
+        address: { $ref: "#/components/schemas/AddressPatch" }
+        location:
+          oneOf:
+            - $ref: "#/components/schemas/LocationInput"
+            - type: "null"
+        validFrom: { type: string, format: date }
+        validTo: { type: string, format: date }
+
+    UpdateShopProfileRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        contact: { $ref: "#/components/schemas/ContactPatch" }
+        address: { $ref: "#/components/schemas/AddressPatch" }
+        location:
+          oneOf:
+            - $ref: "#/components/schemas/LocationInput"
+            - type: "null"
+        businessType: { type: [string, "null"], maxLength: 60 }
+
+    UpdateTaxSettingsRequest:
+      type: object
+      properties:
+        gstin: { type: [string, "null"] }
+        gstRegistered: { type: boolean }
+        pricesIncludeTax: { type: boolean }
+        defaultTaxRateBps: { type: integer, enum: [0, 500, 1200, 1800, 2800] }
+
+    UpdateInvoiceSettingsRequest:
+      type: object
+      properties:
+        prefix: { type: string, pattern: "^[A-Za-z0-9/-]{1,10}$" }
+        footerNote: { type: [string, "null"], maxLength: 500 }
+        termsText: { type: [string, "null"], maxLength: 2000 }
+        showGstBreakup: { type: boolean }
+
+    UpdateMarketplaceSettingsRequest:
+      type: object
+      properties:
+        visible: { type: boolean }
+        acceptsOrders: { type: boolean }
+        acceptsRequests: { type: boolean }
+        offersDelivery: { type: boolean }
+
+    UpdatePaymentSettingsRequest:
+      type: object
+      properties:
+        acceptCash: { type: boolean }
+        acceptUpi: { type: boolean }
+        acceptBankTransfer: { type: boolean }
+        upiId: { type: [string, "null"], pattern: "^[a-zA-Z0-9.\\-_]{2,256}@[a-zA-Z]{2,64}$" }
+        upiName: { type: [string, "null"], maxLength: 100 }
+        bank:
+          oneOf:
+            - type: object
+              required: [accountName, accountNumber, ifsc, bankName]
+              properties:
+                accountName: { type: string, minLength: 2, maxLength: 100 }
+                accountNumber: { type: string, description: "9–18 digits (spaces ignored)." }
+                ifsc: { type: string, description: "11 characters, e.g. SBIN0001234 (upper-cased)." }
+                bankName: { type: string, minLength: 2, maxLength: 100 }
+                branch: { type: string, maxLength: 100 }
+            - type: "null"
+
+    UploadQrRequest:
+      type: object
+      required: [contentType, dataBase64]
+      properties:
+        contentType: { type: string, enum: [image/png, image/jpeg, image/webp] }
+        dataBase64: { type: string, contentEncoding: base64, description: "Standard base64, decoded size ≤ 307200 bytes." }
+
+    PermissionOverrides:
+      type: object
+      required: [grant, revoke]
+      properties:
+        grant:
+          type: array
+          items: { $ref: "#/components/schemas/Permission" }
+        revoke:
+          type: array
+          items: { $ref: "#/components/schemas/Permission" }
+
+    PermissionOption:
+      type: object
+      required: [key, label, description, defaultOn]
+      properties:
+        key: { $ref: "#/components/schemas/Permission" }
+        label: { type: string }
+        description: { type: string }
+        defaultOn: { type: boolean, description: "Whether employees have it by default." }
+
+    Employee:
+      type: object
+      required: [membershipId, userId, name, email, phone, role, status, permissions, overrides, invitedAt, joinedAt, invitationStatus]
+      properties:
+        membershipId: { type: string }
+        userId: { type: [string, "null"], description: "Null until the invitation is accepted." }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: [string, "null"], description: "E.164" }
+        role: { type: string, enum: [owner, employee] }
+        status: { type: string, enum: [invited, active, disabled] }
+        permissions:
+          type: array
+          description: Effective permissions (what an invited person will get).
+          items: { $ref: "#/components/schemas/Permission" }
+        overrides: { $ref: "#/components/schemas/PermissionOverrides" }
+        invitedAt: { type: string, format: date-time, description: "When the newest invitation was sent (or the membership was created)." }
+        joinedAt: { type: [string, "null"], format: date-time }
+        invitationStatus: { $ref: "#/components/schemas/InvitationStatus" }
+
+    EmployeeEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Employee" }
+
+    InviteEmployeeRequest:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        email: { type: string, format: email }
+        phone: { type: string, description: "10-digit Indian number or E.164." }
+        overrides: { $ref: "#/components/schemas/PermissionOverrides" }
+
+    PlatformSettings:
+      type: object
+      required: [platformName, supportEmail, supportPhone, defaultValidityDays, marketplaceEnabled, updatedAt]
+      properties:
+        platformName: { type: string, maxLength: 60, description: "Default AVENZA." }
+        supportEmail: { type: [string, "null"], format: email }
+        supportPhone: { type: [string, "null"], description: "E.164" }
+        defaultValidityDays: { type: integer, minimum: 1, maximum: 3650, description: "Default 365." }
+        marketplaceEnabled: { type: boolean, description: "Default true." }
+        updatedAt: { type: string, format: date-time, description: "Zero time until first saved." }
+
+    PlatformSettingsEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/PlatformSettings" }
+
+    UpdatePlatformSettingsRequest:
+      type: object
+      properties:
+        platformName: { type: string, minLength: 1, maxLength: 60 }
+        supportEmail: { type: [string, "null"], format: email }
+        supportPhone: { type: [string, "null"] }
+        defaultValidityDays: { type: integer, minimum: 1, maximum: 3650 }
+        marketplaceEnabled: { type: boolean }
+
+    AuditEntry:
+      type: object
+      required: [id, action, summary, actorName, shopId, shopName, createdAt, details]
+      properties:
+        id: { type: string }
+        action: { type: string, examples: [shop.suspended] }
+        summary: { type: string, description: "One human-readable line, e.g. \"Shop suspended: Renewal unpaid\"." }
+        actorName: { type: [string, "null"] }
+        shopId: { type: [string, "null"] }
+        shopName: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        details:
+          type: object
+          additionalProperties: true
+          description: The entry's recorded facts (never secrets). Shape depends on the action.
+
+    CustomerSummary:
+      type: object
+      required: [id, name, email, phone, emailVerified, status, createdAt, lastLoginAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: [string, "null"] }
+        emailVerified: { type: boolean }
+        status: { type: string, enum: [pending_verification, active, disabled] }
+        createdAt: { type: string, format: date-time }
+        lastLoginAt: { type: [string, "null"], format: date-time }
+
+    AdminDashboard:
+      type: object
+      required: [shops, customers, recentShops, recentActivity]
+      properties:
+        shops:
+          type: object
+          required: [total, active, suspended, expired, expiringSoon]
+          properties:
+            total: { type: integer }
+            active: { type: integer }
+            suspended: { type: integer }
+            expired: { type: integer }
+            expiringSoon: { type: integer }
+        customers:
+          type: object
+          required: [total, newThisMonth]
+          properties:
+            total: { type: integer }
+            newThisMonth: { type: integer }
+        recentShops:
+          type: array
+          maxItems: 5
+          items: { $ref: "#/components/schemas/ShopSummary" }
+        recentActivity:
+          type: array
+          maxItems: 10
+          items: { $ref: "#/components/schemas/AuditEntry" }
+
     ErrorResponse:
       type: object
       required: [error]
@@ -157,9 +2266,7 @@ components:
           required: [code, message]
           properties:
             code:
-              type: string
-              description: Stable machine-readable error code.
-              examples: [validation_failed, not_found, forbidden]
+              $ref: "#/components/schemas/ErrorCode"
             message:
               type: string
               description: Human-readable message, safe to display.
@@ -173,22 +2280,131 @@ components:
             requestId:
               type: string
 
+    ErrorCode:
+      type: string
+      description: |
+        Stable machine-readable error code. Generic codes:
+        `bad_request` 400, `validation_failed` 400, `unauthorized` 401, `forbidden` 403,
+        `not_found` 404, `method_not_allowed` 405, `conflict` 409, `payload_too_large` 413,
+        `unsupported_media_type` 415, `rate_limited` 429, `internal_error` 500,
+        `service_unavailable` 503.
+        Auth codes: `invalid_credentials` 401 (400 on change-password), `email_not_verified` 403,
+        `account_disabled` 403, `otp_invalid` 400, `otp_expired` 400, `otp_attempts_exceeded` 400,
+        `otp_resend_cooldown` 429, `invitation_expired` 400, `phone_taken` 409.
+        Shop access codes (shop-scoped routes): `shop_inactive` 403, `shop_expired` 403.
+        Staff and shops: `email_taken` 409 (already a member of this shop),
+        `invalid_state_transition` 409.
+        New codes may be added; treat unknown codes by HTTP status.
+      enum:
+        - bad_request
+        - validation_failed
+        - unauthorized
+        - forbidden
+        - not_found
+        - method_not_allowed
+        - conflict
+        - payload_too_large
+        - unsupported_media_type
+        - rate_limited
+        - internal_error
+        - service_unavailable
+        - invalid_credentials
+        - email_not_verified
+        - account_disabled
+        - otp_invalid
+        - otp_expired
+        - otp_attempts_exceeded
+        - otp_resend_cooldown
+        - invitation_expired
+        - phone_taken
+        - shop_inactive
+        - shop_expired
+        - email_taken
+        - invalid_state_transition
+
     FieldError:
       type: object
       required: [field, rule, message]
       properties:
-        field: { type: string, examples: [address.pinCode] }
-        rule: { type: string, examples: [required] }
+        field: { type: string, examples: [password] }
+        rule: { type: string, examples: [required, min, common, phone] }
         message: { type: string, examples: [This field is required.] }
 
   responses:
+    NotSuperAdmin:
+      description: "`forbidden`: the caller is not a super admin."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ShopForbidden:
+      description: |
+        `forbidden` (missing permission, or an owner row / your own row on employee endpoints),
+        `shop_inactive` (suspended or not yet valid) or `shop_expired` (past validTo).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ShopNotFound:
+      description: |
+        `not_found`: no active membership in this shop (also for another shop's valid ID, or a
+        disabled membership), or the referenced record is not in this shop.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Conflict:
+      description: "`conflict`: the record changed concurrently; reload and retry."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InvalidStateTransition:
+      description: "`invalid_state_transition`: not allowed from the current status."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Session:
+      description: |
+        Signed in. Web clients also receive the rotated refresh token in the `avenza_rt` cookie;
+        mobile clients receive it in `refreshToken`. Sent with `Cache-Control: no-store`.
+      headers:
+        Set-Cookie: { $ref: "#/components/headers/SetRefreshCookie" }
+        Cache-Control:
+          schema: { type: string, const: no-store }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/AuthSession" }
+    OTPSent:
+      description: Accepted. The same response whether or not an email was sent.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/OTPSent" }
+          example:
+            data: { otpSent: true }
     BadRequest:
       description: Malformed request or validation failure.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    ValidationFailed:
+      description: "`validation_failed` (field errors in `details`) or `bad_request` (malformed JSON)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error:
+              code: validation_failed
+              message: One or more fields are invalid.
+              details:
+                - { field: password, rule: min, message: Must be at least 8 characters. }
+              requestId: 01J9Z6
     Unauthorized:
-      description: Missing or invalid access token.
+      description: "`unauthorized`: missing, invalid or expired access token (or refresh token on /auth/refresh)."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
@@ -199,6 +2415,18 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
     NotFound:
       description: Resource does not exist or is not accessible to the caller.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    UnsupportedMediaType:
+      description: "`unsupported_media_type`: the body is not application/json."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    RateLimited:
+      description: "`rate_limited`. `Retry-After` gives the wait in seconds."
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }

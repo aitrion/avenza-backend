@@ -64,7 +64,7 @@ In non-production environments the running API serves Swagger UI at `/api/v1/doc
 
 - JSON bodies with `Content-Type: application/json`. Other content types get 415.
 - Field names are camelCase.
-- Body size limit: 1 MiB by default. Images are uploaded straight to object storage using signed parameters; they don't pass through the API.
+- Body size limit: 1 MiB by default. Product images will be uploaded straight to object storage using signed parameters, so they don't pass through the API. The one exception is the shop payment QR image (M2): `PUT /shops/{shopId}/settings/payment/qr` takes `{contentType, dataBase64}` as JSON, the decoded image is at most 300 KB (PNG, JPEG or WebP, checked by magic bytes), and it is stored in MongoDB. Its base64 form fits within the 1 MiB limit.
 - All input is validated with `validate` struct tags at the edge, then business rules are checked in services.
 
 ## Response format
@@ -120,7 +120,9 @@ Error (the single shape for every error):
 | `internal_error` | 500 |
 | `service_unavailable` | 503 |
 
-Domain codes are added by modules and documented in the spec, for example: `email_taken`, `invalid_credentials`, `email_not_verified`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `token_expired`, `shop_suspended`, `sku_taken`, `barcode_taken`, `insufficient_stock`, `invalid_state_transition`, `idempotency_key_reused`.
+Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee). Planned: `sku_taken`, `barcode_taken`, `insufficient_stock`, `idempotency_key_reused`.
+
+A concurrent edit that keeps losing the optimistic-concurrency race on a shop returns `409 conflict`; the client can retry.
 
 ## Data types
 
@@ -139,14 +141,15 @@ Domain codes are added by modules and documented in the spec, for example: `emai
 - Offset pagination for tables: `?page=1&pageSize=20` (`pageSize` defaults to 20, maximum 100). The response has `meta` (`PageMeta`).
 - Cursor pagination for long append-only feeds (stock movements, audit logs) once they need it: `?cursor=...&limit=50`, with `meta.nextCursor`.
 - Filters are plain query params: `?status=active&categoryId=...&q=rice`.
-- Sorting uses `?sort=-createdAt,name` (a `-` prefix means descending). Only whitelisted fields can be sorted on.
+- Sorting uses `?sort=-createdAt,name` (a `-` prefix means descending). Only whitelisted fields can be sorted on. The admin shop list (M2) accepts a single sort field; an unknown value is a `400 validation_failed` on `sort`.
+- Free-text search is `?q=`, at most 100 characters, matched case-insensitively as a literal (regex characters are escaped).
 
 ## Authentication
 
 - `Authorization: Bearer <access token>` on every protected request.
 - Access tokens are short-lived JWTs. Refresh tokens rotate on every refresh. Web clients keep the refresh token in an httpOnly cookie; mobile clients store it in secure storage. See [AUTH_DESIGN.md](AUTH_DESIGN.md).
 - Shop permissions are **not** in the token. They are resolved for each request from `memberships`, so a role change or deactivation takes effect immediately.
-- The OpenAPI spec marks each endpoint's security requirement and required permission (`x-permission: bill.create`).
+- The OpenAPI spec marks each endpoint's security requirement, who may call it (`x-auth: public | optional | user | super_admin`) and the shop permission it needs (`x-permission: bill.create`, or `null` when the route is not shop-scoped). `api/api_test.go` rejects operations without them, and the integration test `TestOpenAPIMatchesRoutes` fails when a mounted route is missing from the spec or the spec lists a route that is not mounted.
 
 ## Idempotency
 
@@ -175,4 +178,4 @@ Domain codes are added by modules and documented in the spec, for example: `emai
 
 - Only origins listed in `CORS_ALLOWED_ORIGINS` are allowed. A wildcard is rejected at startup.
 - Credentials are allowed (needed for the refresh cookie).
-- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`. Exposed: `X-Request-ID`.
+- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`, `X-Client`, `X-Requested-With`. Exposed: `X-Request-ID`, `Retry-After`.

@@ -1,151 +1,144 @@
-# AVENZA — Development Roadmap
+# AVENZA — Development Roadmap (Version 1)
 
-We build step by step, one phase at a time. Each phase follows the same gate: **investigate → plan → approval → implement → report**. Nothing outside the approved scope is built.
+Source of requirements: [V1_PLAN.md](V1_PLAN.md), the founder's Version 1 plan. It supersedes the earlier 9-phase roadmap and the product PDF wherever they disagree. The binding engineering decisions (D1–D18) and the milestone split live in `avenza/V1_BUILD_SPEC.md`, shared by the backend and web teams.
+
+Every milestone follows the same gate: **investigate → plan → approval → implement → report**. Nothing outside the approved scope is built.
 
 **Hosting target:** ₹0/month for development and a 2–3 shop pilot on free tiers. See [HOSTING_AND_DEPLOYMENT.md](HOSTING_AND_DEPLOYMENT.md).
 
-## Phases and status
+## The 14 V1 phases
 
-| # | Phase | Backend | Web | Mobile | Milestone |
-|---|---|---|---|---|---|
-| 1 | Project foundation | ✅ live on Render | ✅ live on Netlify | ✅ code (device run needs Xcode/Android SDK) | **Working application online** |
-| 2 | Authentication & user management | ⬜ | ⬜ | — | Role and tenant tests pass |
-| 3 | Shop onboarding | ⬜ | ⬜ | — | New shop onboarded end to end |
-| 4 | Products & inventory | ⬜ | ⬜ | — | Shop maintains accurate stock |
-| 5 | Billing & POS | ⬜ | ⬜ | — | Reliable bill creation, invoice and reversal |
-| 6 | Customer marketplace | ⬜ | ⬜ | ⬜ (Flutter customer app starts) | Customer places a pickup order on web |
-| 7 | Online order management | ⬜ | ⬜ | ⬜ | Order and stock lifecycle verified |
-| 8 | Reports & subscriptions | ⬜ | ⬜ | — | Reports reconcile; plans enforced |
-| 9 | Testing & launch | ⬜ | ⬜ | ⬜ | 2–3 shops complete the pilot, then 10–20 |
+| # | Phase | Status | Milestone |
+|---|---|---|---|
+| 1 | Finalise requirements and Figma UI/UX | ✅ requirements ([V1_PLAN.md](V1_PLAN.md)); UI follows the jai-mata-di reference app | — |
+| 2 | Backend and frontend initial setup | ✅ live (see below) | — |
+| 3 | Authentication, OTP and role permissions | 🟡 in progress | M1 |
+| 4 | Super Admin dashboard and shop onboarding | 🟡 backend implemented | M2 |
+| 5 | Shop Owner dashboard | ⬜ | M5 |
+| 6 | Employee management | 🟡 backend implemented | M2 |
+| 7 | Product and inventory management | ⬜ | M3 |
+| 8 | Billing and A4 PDF invoices | ⬜ | M4 |
+| 9 | Customer management and Khata Book | ⬜ | M4 |
+| 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
+| 11 | Online orders | ⬜ | M6 |
+| 12 | Reports, testing and security | ⬜ | M5 (reports); security and tenant tests run in every milestone |
+| 13 | Pilot launch with local shops | ⬜ | after M6 |
+| 14 | Flutter customer and business applications | ⬜ | after the pilot |
 
-Two tracks run alongside:
+## Milestones
 
-- **Design (Figma):** wireframes and components for each phase are approved before that phase's UI is built.
-- **Mobile:** the Flutter customer app is built once the marketplace API (phases 6–7) is stable. The Flutter business companion app comes after the pilot.
+Each milestone is one feature branch per repository, merged into `dev` through a PR with passing CI.
 
-## Phase details
+| M | Phases | Backend | Web |
+|---|---|---|---|
+| M1 | 3 | Docs to V1; auth (register, OTP, login, refresh, logout, reset and change password), users, memberships, permissions, invitations, audit log, rate limits, SMTP mailer, super-admin CLI | Design system; public header, footer and home; auth pages; auth client; role-based routing and guards |
+| M2 | 4, 6 | Platform admin: dashboard stats, shops CRUD with validity, status and owner invite, customers list and detail, platform settings, super admin account. Shop profile with invoice and GST settings. Employees: invite, list, permissions, deactivate | Platform-admin console; business shell and shop picker; shop profile and settings; employees |
+| M3 | 7 | Categories, products (SKU, barcode, purchase and selling price, GST rate, HSN), inventory, stock-in and adjustments, movements, low stock | Products, categories, inventory |
+| M4 | 8, 9 | Shop customers, bills (payment status, partial payment, invoice numbering, cancellation and reversal), Khata ledger, bill-to-customer linking | POS bill page, bill list and filters, A4 invoice PDF and print, customers, Khata |
+| M5 | 5, 12 | Shop dashboard aggregates; reports (daily and monthly, product, employee, payment, inventory, pending Khata) | Owner and employee dashboards, reports |
+| M6 | 10, 11 | Marketplace (shops by PIN code, products, price comparison), customer bills and Khata across shops, online orders (pay at shop on pickup or cash on delivery; no payment gateway), stock reservation released exactly once, order completion creates a bill; shop order queue | Marketplace, cart, checkout, customer dashboard, shop order queue |
 
-### Phase 1: Project foundation
+## Phase 2: initial setup (done, live)
 
 - [x] GitHub repositories in the `aitrion` org: `avenza-backend`, `avenza-web`, `avenza-mobile`
 - [x] Branch flow: `main` and `dev` protected; `feature/*` branches go into `dev` through a PR with passing CI; releases go `dev` → `main`
 - [x] Go Fiber API foundation: config, MongoDB, logging, errors, validation, `/api/v1/health`, OpenAPI, Docker, CI, tests
-- [x] Environment configuration (`.env.example`; secrets only in environment variables)
-- [x] Initial API structure and conventions ([API_CONVENTIONS.md](API_CONVENTIONS.md))
 - [x] Next.js web foundation: three area layouts, API client and proxy, shared UI states, `/status` page
 - [x] Flutter foundation: customer app, shared core package, API client *(not yet run on a device)*
-- [ ] Dedicated MongoDB Atlas project and M0 cluster for AVENZA *(development currently uses `avenza_dev` on a shared cluster)*
-- [x] **Deploy:** API to Render (`avenza-backend-8k98.onrender.com`), web to Netlify (`avenza-app.netlify.app`) ([checklist](HOSTING_AND_DEPLOYMENT.md#phase-1-deploy-checklist-working-application-online))
+- [x] **Deploy:** API on Render (`avenza-backend-8k98.onrender.com`, reports the deployed commit on `/api/v1/health`), web on Netlify (`avenza-app.netlify.app`, auto-deploys from `main`, proxies `/api/v1/*` to the API)
+- [ ] Dedicated MongoDB Atlas project and M0 cluster for AVENZA *(development uses `avenza_dev` on a shared cluster)*
 
 **Milestone reached (2026-12-16):** `https://avenza-app.netlify.app/status` shows the live API and database as healthy through the Netlify proxy.
 
-### Phase 2: Authentication & user management
+## Phase 3 (M1): authentication, OTP and role permissions
 
-- Customer registration and email OTP verification
-- Login, JWT access tokens, rotating refresh tokens, logout, password reset
-- Super Admin login (the first Super Admin is created by a CLI command, never by public sign-up)
-- Shop Admin accounts (by invitation) and employee accounts
-- Role-based access and per-shop permissions, enforced in the Go backend
-- Rate limiting on auth endpoints; audit log for sensitive actions
+Backend implemented on `feature/v1-auth` (not merged yet). The web auth pages are built separately against the same contract.
 
-Design: [AUTH_DESIGN.md](AUTH_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md). **Needs decision #4 below.**
+- [x] Customer registration (name, email, phone, password) with a 6-digit email OTP over SMTP
+- [x] One login page for everyone: email **or** phone plus password
+- [x] JWT access tokens (15 min), rotating refresh tokens with reuse detection, logout, logout everywhere
+- [x] Forgot, reset and change password
+- [x] Super Admin created by `cmd/admin create-super-admin`, never by sign-up
+- [x] Invitations for shop owners and employees (email link, 7-day expiry, single use): preview and accept endpoints; creation is a service function that the M2 platform-admin and staff endpoints call
+- [x] Shop roles `owner` and `employee` with permission strings and per-membership overrides, enforced in middleware
+- [x] Tenant middleware that also enforces shop status and validity dates (tested with a fake shop source until M2 adds the shop module)
+- [x] In-memory rate limits; audit log for sensitive actions; Mailpit for local email
+- [x] `api/openapi.yaml` covers every M1 endpoint; an integration test fails if routes and spec drift apart
 
-### Phase 3: Shop onboarding
+Design: [AUTH_DESIGN.md](AUTH_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
 
-- Create and manage shops (Super Admin)
-- Shop profile, address, PIN code and location
-- GST details and business type
-- Shop activation, suspension and reactivation, with audit
-- Setup checklist; a shop appears on the marketplace only when setup is complete
+## Phases 4 and 6 (M2): platform admin, shops and employees
 
-### Phase 4: Products & inventory
+Backend implemented on `feature/v1-admin-shops-staff` (branched from `feature/v1-auth`, not merged yet).
 
-- Product categories
-- Add, edit and archive products; SKU and barcode
-- Product images (Cloudinary, signed direct upload)
-- Stock quantity, purchases and stock-in, adjustments (damage, expiry, count)
-- Stock movement ledger; low-stock alerts
-- Concurrency tests: parallel stock changes never go negative
+- [x] Platform dashboard: shop counts (total, active, suspended, expired, expiring within 30 days), customer counts (total, new this month), recent shops and recent audit activity
+- [x] Shops CRUD for the Super Admin: onboarding with validity dates (default from platform settings), search, status filter and sort, edit, suspend with a reason, activate; every write audited
+- [x] Owner invitation sent on onboarding and resendable; shop detail shows whether it is pending, accepted or expired
+- [x] Customers list and detail (accounts with no shop membership and no platform role)
+- [x] Platform settings (name, support contact, default validity, marketplace switch) and the platform audit log
+- [x] Shop profile, tax (GST), invoice and marketplace settings for the shop's owner; staff can view
+- [x] Payment details (M2 addendum): accepted modes (cash, UPI, bank transfer), UPI ID, bank account and a payment QR image, with a public QR endpoint for marketplace shops. No payment gateway (D14); the checkout side ships in M6.
+- [x] Employees: invite by email, list with pending invites, permission toggles (add customers, give discounts), disable, enable, resend invite
+- [x] Tenant middleware reads real shop status and validity
+- [x] OpenAPI 0.3.0 covers every M2 endpoint; cross-shop, permission and lifecycle integration tests
+- [ ] Web: platform-admin console, business shell and shop picker, shop settings, employees
 
-Products are **archived**, not deleted, so bills and orders keep valid references.
-
-### Phase 5: Billing & POS
-
-- Product search by name, SKU and barcode
-- Cart and billing; discounts by permission; taxes calculated on the server
-- GST invoice generation with per-shop unique invoice numbering
-- PDF invoice and printing
-- Payment methods and bill history
-- Automatic, atomic stock deduction; controlled cancellation and reversal
-
-**Needs decision #5 (tax) below.** GST logic must be reviewed by a qualified tax professional before live billing.
-
-### Phase 6: Customer marketplace
-
-- Customer-facing website
-- Search shops by PIN code
-- Browse products and prices
-- Single-shop cart
-- Place pickup orders (pay at shop)
-- Track order status
-
-The Flutter customer app starts here, on the same API.
-
-### Phase 7: Online order management
-
-- The shop receives orders (queue and notifications)
-- Accept or reject orders
-- Stock reservation at placement, with expiry
-- Cancellation and rejection release reserved stock exactly once
-- Ready-for-pickup and collected statuses
-- Customer order history
-
-### Phase 8: Reports & subscriptions
-
-- Daily and monthly sales, and product-wise sales
-- Inventory reports
-- Shop performance (platform view, privacy-restricted)
-- Free and premium subscription plans and entitlements (no automated recurring billing until pricing is validated)
-
-### Phase 9: Testing & launch
-
-- API and integration testing
-- Security and tenant-isolation testing (Shop A can never reach Shop B's data)
-- Billing and stock consistency tests under concurrency
-- Backup and recovery drill
-- Move the API to always-on hosting before shops depend on it
-- Pilot with 2–3 shops, fix feedback, expand to 10–20 shops
+Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shops, `shop_assets`, `platform_settings`, invited memberships) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (payment permission, employee toggles).
 
 ## Business rules every phase must respect
 
-1. A customer can buy from multiple shops with one account.
-2. One shop must never access another shop's private data.
-3. Employee permissions are enforced by the backend.
-4. Online orders and offline bills update the same inventory.
-5. Stock must never go negative due to concurrent orders or bills.
-6. Cancelled orders release reserved stock.
-7. Every bill has a unique invoice number within its shop's numbering system.
-8. GST calculations are validated against applicable Indian tax requirements.
-9. Important changes are recorded in audit logs.
+From section 5 of [V1_PLAN.md](V1_PLAN.md):
 
-How each rule is enforced: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
+1. Every shop has its own isolated data.
+2. One customer account can be associated with many shops.
+3. Shop name, owner name and PIN code are mandatory at onboarding; GST and precise location are optional.
+4. Bills made with a registered customer's phone number appear in that customer's account.
+5. Every bill records the shop and the employee who created it.
+6. Inventory is deducted when a bill is finalised, whatever the payment method, and never twice for the same bill.
+7. Each shop has its own Khata Book. Employees can view balances but cannot change or settle them.
+8. Customers see their own bills and balances across shops, never another customer's.
+9. Online customer orders are confirmed by the shop; payment is collected at pickup or delivery.
+10. Stock reservation and order cancellation are handled exactly once.
+11. Shop access respects validity dates and account status.
+
+How these are enforced: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
 
 ## What we avoid initially
 
-Paid servers (for example AWS EC2), paid MongoDB clusters, paid SMS OTP, paid email infrastructure where a free tier works, microservices, Kubernetes, and unnecessary third-party services.
+Paid servers, paid MongoDB clusters, paid SMS OTP, paid email infrastructure where a free tier works, microservices, Kubernetes and unnecessary third-party services.
 
-## Open decisions
+## Decisions
+
+### Resolved by the V1 spec
+
+| # | Decision | Resolution |
+|---|---|---|
+| 1 | First pilot scope | Full V1: billing, inventory, Khata and the marketplace |
+| 2 | Payment | POS bills record cash, UPI, card or other with paid, partial or pending status. No payment gateway in V1 (D14): online orders are paid at the shop on pickup or cash on delivery, and the shop records the payment method when it completes the order. |
+| 3 | Order stock policy | Reserve at placement; release exactly once on reject, cancel or expiry (D14) |
+| 4 | Employee permissions | Roles `owner` and `employee` with fixed defaults and per-employee overrides (D1, D2) |
+| 8 | Visual direction | AVENZA branding on the jai-mata-di colour system and layouts (D18) |
+| 9 | Email in development | SMTP; Mailpit locally (D17). A production provider is still needed (open #9 below). |
+| — | Login identifier | Email or phone plus password (D3); phones stored as E.164 (D5) |
+| — | Staff accounts | Created by email invitation (D6) |
+| — | Shop validity | `validFrom` and `validTo` dates; outside them, staff get `403 shop_expired` or `shop_inactive` (D8) |
+| — | Invoice PDF | Generated in the browser from server-computed bill data (D16) |
+
+### Still open
 
 | # | Decision | Recommendation | Needed by |
 |---|---|---|---|
-| 1 | First pilot: billing and inventory only, or with the marketplace? | Billing and inventory first, marketplace next | Phase 3 |
-| 2 | MVP payment | Pay at shop on pickup | Phase 6 |
-| 3 | Order stock policy | Reserve at placement, with expiry and release | Phase 7 |
-| 4 | Employee permissions (discount, cancel, adjust, add customers) | See the proposed matrix | Phase 2 |
-| 5 | Tax-inclusive or exclusive prices; invoice types; numbering reset | Configurable per shop, reviewed by a tax professional | Phase 5 |
-| 6 | Customer location | Manual PIN code first, device location optional later | Phase 6 |
-| 7 | Mobile scope | Customer app at phases 6–7; business app after the pilot | Phase 6 |
-| 8 | Figma sitemap and visual direction | Approve before high-fidelity design | Phase 2 UI |
-| 9 | Transactional email provider and sender domain | Pick before the pilot (development uses SMTP) | Phase 2 |
-| 10 | Mobile bundle ID `in.avenza.customer` (only if `avenza.in` is owned) | Confirm before the first store release | Phase 6 |
-| 11 | When to leave free hosting | Before any shop depends on daily POS | Phase 9 |
+| 5 | Tax-inclusive or exclusive prices; invoice types; numbering reset | Configurable per shop, reviewed by a tax professional | M4 |
+| 6 | Customer location | Manual PIN code first, device location optional later | M6 |
+| 7 | Mobile scope | Customer app after the web platform works; business app after the pilot | Phase 14 |
+| 9 | Production transactional email provider and sender domain | Pick before the pilot | Before the pilot |
+| 10 | Mobile bundle ID `in.avenza.customer` (only if `avenza.in` is owned) | Confirm before the first store release | Phase 14 |
+| 11 | When to leave free hosting | Before any shop depends on daily POS | Before the pilot |
+
+### Known risks
+
+| Risk | Detail | Status |
+|---|---|---|
+| **D12: phone-linked bills trust an unverified phone** | A bill whose customer phone matches a registered user's phone appears in that user's account. The phone is not OTP-verified (SMS costs money), so whoever registers a number first sees bills made for that number. | Accepted for V1; flagged to the founder. Revisit with SMS OTP before scaling. |
+| Per-IP rate limits behind the Netlify proxy | Web traffic reaches the API through Netlify, so per-IP limits apply per proxy egress address unless the real client IP is forwarded and trusted. Per-account limits are unaffected. | Verify the forwarded client IP on Render before the pilot (`HTTP_TRUST_PROXY`). |
+| In-memory rate limits | Limits reset on restart and are not shared between instances. | Fine on one instance; move to a shared store before scaling out. |
