@@ -25,6 +25,12 @@ test-integration: ## Run integration tests against local Docker MongoDB
 	docker compose up -d --wait mongo
 	TEST_MONGO_URI="$(TEST_MONGO_URI)" go test -race -count=1 -tags=integration ./tests/...
 
+.PHONY: create-super-admin
+create-super-admin: ## Create the platform super admin: make create-super-admin EMAIL=you@example.com NAME="Your Name"
+	@test -n "$(EMAIL)" || (echo "EMAIL is required" && exit 1)
+	@test -n "$(NAME)" || (echo "NAME is required" && exit 1)
+	go run ./cmd/admin create-super-admin --email "$(EMAIL)" --name "$(NAME)"
+
 .PHONY: cover
 cover: ## Run unit tests with a coverage report
 	go test -race -count=1 -coverprofile=coverage.out ./...
@@ -50,11 +56,11 @@ tidy: ## Tidy go.mod/go.sum
 	go mod tidy
 
 .PHONY: docker-up
-docker-up: ## Start local MongoDB
-	docker compose up -d --wait mongo
+docker-up: ## Start local MongoDB and Mailpit (inbox at http://localhost:8025)
+	docker compose up -d --wait mongo mailpit
 
 .PHONY: docker-up-all
-docker-up-all: ## Start MongoDB and the API container
+docker-up-all: ## Start MongoDB, Mailpit and the API container
 	docker compose --profile api up -d --build --wait
 
 .PHONY: docker-down

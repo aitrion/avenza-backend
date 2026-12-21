@@ -1,7 +1,10 @@
 # Local development stack. Not for production.
 #
-#   docker compose up -d mongo        # MongoDB only (run the API with `make run`)
-#   docker compose --profile api up   # MongoDB + API container
+#   docker compose up -d mongo mailpit   # MongoDB + Mailpit (run the API with `make run`)
+#   docker compose --profile api up      # MongoDB + Mailpit + API container
+#
+# Mailpit catches every email the API sends in development (OTP codes,
+# invitations). Inbox: http://localhost:8025. SMTP: localhost:1025.
 #
 # MongoDB runs as a single-node replica set so multi-document transactions
 # behave the same as on Atlas.
@@ -28,6 +31,19 @@ services:
       retries: 20
       start_period: 10s
 
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:1025:1025"   # SMTP
+      - "127.0.0.1:8025:8025"   # web inbox
+    environment:
+      MP_MAX_MESSAGES: "500"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   api:
     profiles: ["api"]
     build:
@@ -43,10 +59,15 @@ services:
       MONGO_URI: mongodb://mongo:27017/?directConnection=true
       MONGO_DB_NAME: avenza_dev
       API_DOCS_ENABLED: "true"
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_TLS: none
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:
       mongo:
+        condition: service_healthy
+      mailpit:
         condition: service_healthy
 
 volumes:
