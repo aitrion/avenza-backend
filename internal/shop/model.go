@@ -1,17 +1,15 @@
-// Package shop owns the shops collection. M1 only reads it (membership
-// lists and the tenant middleware); shop onboarding and editing arrive in
-// M2, which extends this package.
+// Package shop owns the shops collection (the shop profile, validity,
+// status, tax, invoice, marketplace and payment settings) and the
+// shop_assets collection (the payment QR image). Other modules read shop
+// facts through Directory.Summaries; shop onboarding, editing and the
+// shop-scoped settings routes go through Service.
 package shop
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // CollectionName is the MongoDB collection owned by this module.
@@ -20,7 +18,8 @@ const CollectionName = "shops"
 // Status is the shop lifecycle state.
 type Status string
 
-// Shop states.
+// Shop states. New shops are created active; pending_setup is a legacy
+// value that is still accepted when reading.
 const (
 	StatusPendingSetup Status = "pending_setup"
 	StatusActive       Status = "active"
@@ -33,17 +32,140 @@ const DateLayout = "2006-01-02"
 // Location is the shops' business timezone (India has no DST).
 var Location = time.FixedZone("IST", 5*60*60+30*60)
 
-// ErrNotFound is returned when a shop does not exist.
-var ErrNotFound = errors.New("shop: not found")
+// Errors returned by this module.
+var (
+	ErrNotFound          = errors.New("shop: not found")
+	ErrInvalidTransition = errors.New("shop: invalid state transition")
+	ErrConflict          = errors.New("shop: concurrent update")
+	ErrSlugTaken         = errors.New("shop: slug taken")
+)
 
-// Shop holds the fields M1 reads. M2 adds the full document (see
-// docs/DATABASE_DESIGN.md); unknown fields are ignored when decoding.
+// Address is the shop's postal address.
+type Address struct {
+	Line1    string `bson:"line1,omitempty"`
+	Line2    string `bson:"line2,omitempty"`
+	City     string `bson:"city,omitempty"`
+	District string `bson:"district,omitempty"`
+	State    string `bson:"state,omitempty"`
+	PinCode  string `bson:"pinCode"`
+	Country  string `bson:"country,omitempty"`
+}
+
+// GeoPoint is a GeoJSON point ([lng, lat]) so a 2dsphere index can be added later.
+type GeoPoint struct {
+	Type        string    `bson:"type"`
+	Coordinates []float64 `bson:"coordinates"`
+}
+
+// NewGeoPoint builds a point from latitude and longitude.
+func NewGeoPoint(lat, lng float64) *GeoPoint {
+	return &GeoPoint{Type: "Point", Coordinates: []float64{lng, lat}}
+}
+
+// LatLng returns the point's latitude and longitude.
+func (g GeoPoint) LatLng() (lat, lng float64, ok bool) {
+	if len(g.Coordinates) != 2 {
+		return 0, 0, false
+	}
+	return g.Coordinates[1], g.Coordinates[0], true
+}
+
+// Owner is the owner's contact as entered at onboarding. The owner's
+// account and invitation state live in memberships and invitations.
+type Owner struct {
+	Email string `bson:"email,omitempty"`
+	Phone string `bson:"phone,omitempty"` // E.164
+}
+
+// Contact is the shop's public contact details.
+type Contact struct {
+	Phone string `bson:"phone,omitempty"` // E.164
+	Email string `bson:"email,omitempty"`
+}
+
+// TaxSettings configure GST on bills.
+type TaxSettings struct {
+	GSTRegistered     bool `bson:"gstRegistered"`
+	PricesIncludeTax  bool `bson:"pricesIncludeTax"`
+	DefaultTaxRateBps int  `bson:"defaultTaxRateBps"`
+}
+
+// InvoiceSettings configure printed invoices.
+type InvoiceSettings struct {
+	Prefix         string `bson:"prefix"`
+	FooterNote     string `bson:"footerNote,omitempty"`
+	TermsText      string `bson:"termsText,omitempty"`
+	ShowGSTBreakup bool   `bson:"showGstBreakup"`
+}
+
+// BankAccount is where customers can pay the shop by bank transfer.
+type BankAccount struct {
+	AccountName   string `bson:"accountName"`
+	AccountNumber string `bson:"accountNumber"`
+	IFSC          string `bson:"ifsc"`
+	BankName      string `bson:"bankName"`
+	Branch        string `bson:"branch,omitempty"`
+}
+
+// PaymentSettings are the direct-payment options the shop offers (no gateway).
+type PaymentSettings struct {
+	AcceptCash         bool         `bson:"acceptCash"`
+	AcceptUPI          bool         `bson:"acceptUpi"`
+	AcceptBankTransfer bool         `bson:"acceptBankTransfer"`
+	UPIID              string       `bson:"upiId,omitempty"`
+	UPIName            string       `bson:"upiName,omitempty"`
+	HasQRImage         bool         `bson:"hasQrImage"`
+	Bank               *BankAccount `bson:"bank,omitempty"`
+}
+
+// Settings groups the shop's configurable behaviour.
+type Settings struct {
+	Tax     TaxSettings     `bson:"tax"`
+	Invoice InvoiceSettings `bson:"invoice"`
+	Payment PaymentSettings `bson:"payment"`
+}
+
+// Marketplace controls how the shop appears to customers.
+type Marketplace struct {
+	Visible         bool `bson:"visible"`
+	AcceptsOrders   bool `bson:"acceptsOrders"`
+	AcceptsRequests bool `bson:"acceptsRequests"`
+	OffersDelivery  bool `bson:"offersDelivery"`
+}
+
+// Shop is the shops document.
 type Shop struct {
-	ID        bson.ObjectID `bson:"_id"`
-	Name      string        `bson:"name"`
-	Status    Status        `bson:"status"`
-	ValidFrom string        `bson:"validFrom,omitempty"` // YYYY-MM-DD, inclusive
-	ValidTo   string        `bson:"validTo,omitempty"`   // YYYY-MM-DD, inclusive
+	ID              bson.ObjectID  `bson:"_id"`
+	Name            string         `bson:"name"`
+	Slug            string         `bson:"slug,omitempty"`
+	OwnerName       string         `bson:"ownerName,omitempty"`
+	Owner           Owner          `bson:"owner"`
+	Contact         Contact        `bson:"contact"`
+	GSTIN           string         `bson:"gstin,omitempty"`
+	BusinessType    string         `bson:"businessType,omitempty"`
+	Address         Address        `bson:"address"`
+	Location        *GeoPoint      `bson:"location,omitempty"`
+	ValidFrom       string         `bson:"validFrom,omitempty"` // YYYY-MM-DD, inclusive
+	ValidTo         string         `bson:"validTo,omitempty"`   // YYYY-MM-DD, inclusive
+	Status          Status         `bson:"status"`
+	SuspendedReason string         `bson:"suspendedReason,omitempty"`
+	SuspendedAt     *time.Time     `bson:"suspendedAt,omitempty"`
+	Settings        Settings       `bson:"settings"`
+	Marketplace     Marketplace    `bson:"marketplace"`
+	CreatedBy       *bson.ObjectID `bson:"createdBy,omitempty"`
+	// Version increases on every write; updates are conditional on it.
+	Version   int64     `bson:"version"`
+	CreatedAt time.Time `bson:"createdAt"`
+	UpdatedAt time.Time `bson:"updatedAt"`
+}
+
+// DefaultSettings are a new shop's settings (gstRegistered follows the GSTIN).
+func DefaultSettings(gstin string) Settings {
+	return Settings{
+		Tax:     TaxSettings{GSTRegistered: gstin != "", PricesIncludeTax: true, DefaultTaxRateBps: 0},
+		Invoice: InvoiceSettings{Prefix: "INV", ShowGSTBreakup: true},
+		Payment: PaymentSettings{AcceptCash: true},
+	}
 }
 
 // Access is whether a shop's staff may use it right now.
@@ -71,11 +193,20 @@ func Today(now time.Time) string {
 	return now.In(Location).Format(DateLayout)
 }
 
+// AddDays adds n days to a YYYY-MM-DD date.
+func AddDays(date string, n int) (string, error) {
+	t, err := time.ParseInLocation(DateLayout, date, Location)
+	if err != nil {
+		return "", err
+	}
+	return t.AddDate(0, 0, n).Format(DateLayout), nil
+}
+
 // Evaluate computes a summary for s on the given day (YYYY-MM-DD).
 // Date strings compare correctly as text.
 func Evaluate(s Shop, today string) Summary {
 	notStarted := s.ValidFrom != "" && today < s.ValidFrom
-	expired := s.ValidTo != "" && today > s.ValidTo
+	expired := IsExpired(s, today)
 
 	sum := Summary{ID: s.ID, Name: s.Name, Status: s.Status, Valid: !notStarted && !expired, Access: AccessOK}
 	switch {
@@ -89,67 +220,7 @@ func Evaluate(s Shop, today string) Summary {
 	return sum
 }
 
-// Repository reads the shops collection.
-type Repository struct {
-	coll *mongo.Collection
-}
-
-// NewRepository creates the shops repository.
-func NewRepository(db *mongo.Database) *Repository {
-	return &Repository{coll: db.Collection(CollectionName)}
-}
-
-// FindByIDs loads the shops with the given IDs. Missing IDs are skipped.
-func (r *Repository) FindByIDs(ctx context.Context, ids []bson.ObjectID) ([]Shop, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	cur, err := r.coll.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}},
-		options.Find().SetProjection(bson.D{{Key: "name", Value: 1}, {Key: "status", Value: 1}, {Key: "validFrom", Value: 1}, {Key: "validTo", Value: 1}}))
-	if err != nil {
-		return nil, fmt.Errorf("shop: find: %w", err)
-	}
-	var shops []Shop
-	if err := cur.All(ctx, &shops); err != nil {
-		return nil, fmt.Errorf("shop: decode: %w", err)
-	}
-	return shops, nil
-}
-
-// Service exposes shop information to other modules.
-type Service struct {
-	repo *Repository
-	now  func() time.Time
-}
-
-// NewService creates the shop service.
-func NewService(repo *Repository) *Service {
-	return &Service{repo: repo, now: time.Now}
-}
-
-// Summaries returns summaries keyed by shop ID. Missing shops are absent.
-func (s *Service) Summaries(ctx context.Context, ids []bson.ObjectID) (map[bson.ObjectID]Summary, error) {
-	shops, err := s.repo.FindByIDs(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	today := Today(s.now())
-	out := make(map[bson.ObjectID]Summary, len(shops))
-	for _, sh := range shops {
-		out[sh.ID] = Evaluate(sh, today)
-	}
-	return out, nil
-}
-
-// GetSummary returns one shop's summary, or ErrNotFound.
-func (s *Service) GetSummary(ctx context.Context, id bson.ObjectID) (Summary, error) {
-	m, err := s.Summaries(ctx, []bson.ObjectID{id})
-	if err != nil {
-		return Summary{}, err
-	}
-	sum, ok := m[id]
-	if !ok {
-		return Summary{}, ErrNotFound
-	}
-	return sum, nil
+// IsExpired reports whether the shop's validity ended before today (D8).
+func IsExpired(s Shop, today string) bool {
+	return s.ValidTo != "" && today > s.ValidTo
 }

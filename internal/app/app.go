@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
 
+	"github.com/mr-keshavraj/avenza-backend/internal/admin"
 	"github.com/mr-keshavraj/avenza-backend/internal/audit"
 	"github.com/mr-keshavraj/avenza-backend/internal/auth"
 	"github.com/mr-keshavraj/avenza-backend/internal/health"
@@ -23,8 +24,11 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/httpx"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/mailer"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/password"
+	"github.com/mr-keshavraj/avenza-backend/internal/platformsettings"
 	"github.com/mr-keshavraj/avenza-backend/internal/server"
 	"github.com/mr-keshavraj/avenza-backend/internal/shop"
+	"github.com/mr-keshavraj/avenza-backend/internal/shop/shophttp"
+	"github.com/mr-keshavraj/avenza-backend/internal/staff"
 	"github.com/mr-keshavraj/avenza-backend/internal/user"
 )
 
@@ -51,9 +55,13 @@ type App struct {
 	Invitations *invitation.Service
 	Auth        *auth.Service
 	Shops       *shop.Service
+	Staff       *staff.Service
+	Admin       *admin.Service
+	Platform    *platformsettings.Service
 	Audit       *audit.Service
 	Sender      mailer.Sender
-	// AuthMiddleware and TenantContext are the seams M2+ routes mount.
+	// AuthMiddleware and TenantContext are the seams shop-scoped routes
+	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
 	AuthMiddleware *auth.Middleware
 	TenantContext  fiber.Handler
 }
@@ -72,10 +80,12 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	invitationRepo := invitation.NewRepository(mdb)
 	sessionRepo := auth.NewSessionRepository(mdb)
 	otpRepo := auth.NewOTPRepository(mdb)
+	shopRepo := shop.NewRepository(mdb)
+	shopAssets := shop.NewAssetRepository(mdb)
 
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo} {
+	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo, shopRepo, shopAssets} {
 		if err := r.EnsureIndexes(ictx); err != nil {
 			return nil, err
 		}
@@ -102,11 +112,22 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 
 	auditSvc := audit.NewService(auditRepo, log)
 	userSvc := user.NewService(userRepo, auditSvc)
-	shopSvc := shop.NewService(shop.NewRepository(mdb))
-	membershipSvc := membership.NewService(membershipRepo, shopSvc)
+	platformSvc := platformsettings.NewService(platformsettings.NewRepository(mdb), auditSvc)
+	// The directory (shop name/status/validity) is built first: memberships
+	// and invitations need it, and the shop service needs staff, which
+	// needs memberships and invitations.
+	shopDir := shop.NewDirectory(shopRepo)
+	membershipSvc := membership.NewService(membershipRepo, shopDir)
 	invitationSvc := invitation.NewService(invitation.Deps{
-		Store: invitationRepo, Users: userSvc, Memberships: membershipSvc, Shops: shopSvc,
+		Store: invitationRepo, Users: userSvc, Memberships: membershipSvc, Shops: shopDir,
 		Mailer: emailer, Hasher: hasher, Audit: auditSvc, Logger: log,
+	})
+	staffSvc := staff.NewService(staff.Deps{Members: membershipSvc, Invitations: invitationSvc, Users: userSvc, Audit: auditSvc})
+	shopSvc := shop.NewService(shop.Deps{
+		Directory: shopDir, Repo: shopRepo, Assets: shopAssets, Owners: staffSvc, Platform: platformSvc, Audit: auditSvc,
+	})
+	adminSvc := admin.NewService(admin.Deps{
+		Shops: shopSvc, Staff: staffSvc, Users: userSvc, Members: membershipSvc, AuditLog: auditRepo, Audit: auditSvc,
 	})
 
 	authCfg := auth.DefaultConfig(cfg.Auth.JWTAccessSecret, cfg.Auth.JWTAccessSecretPrevious, cfg.Auth.OTPHMACSecret)
@@ -120,6 +141,8 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	})
 	authMW := auth.NewMiddleware(authSvc)
 	authn := authMW.Authenticate
+	superAdmin := auth.RequirePlatformRole(user.PlatformRoleSuperAdmin) //nolint:contextcheck // builds a middleware; each request supplies its own context
+	tenant := membership.TenantContext(membershipSvc)                   //nolint:contextcheck // builds a middleware; each request supplies its own context
 
 	validator := httpx.NewValidator()
 	httpApp := server.New(server.Deps{
@@ -132,14 +155,18 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			}),
 			user.NewHandler(userSvc, validator, authn),
 			membership.NewHandler(membershipSvc, authn),
+			admin.NewHandler(adminSvc, validator, authn, superAdmin),
+			platformsettings.NewHandler(platformSvc, validator, authn, superAdmin),
+			shophttp.NewHandler(shopSvc, validator, authn, tenant),
+			staff.NewHandler(staffSvc, validator, authn, tenant),
 		},
 	})
 
 	return &App{
 		HTTP:  httpApp,
 		Users: userSvc, Memberships: membershipSvc, Invitations: invitationSvc, Auth: authSvc,
-		Shops: shopSvc, Audit: auditSvc, Sender: sender,
+		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
 		AuthMiddleware: authMW,
-		TenantContext:  membership.TenantContext(membershipSvc), //nolint:contextcheck // builds a middleware; each request supplies its own context
+		TenantContext:  tenant,
 	}, nil
 }
