@@ -152,6 +152,17 @@ func TestIndexes(t *testing.T) {
 		"inventory":       {"shop_product_unique": {unique: true}, "shop_available": {}},
 		"stock_movements": {"shop_created": {}, "shop_product_created": {}, "shop_type_created": {}, "shop_source": {}},
 		"counters":        {"shop": {}},
+		"shop_customers": {
+			"shop_phone_unique": {unique: true}, "phone": {}, "user_shop": {}, "shop_name_ci": {}, "shop_last_purchase": {},
+			"shop_balance": {}, "shop_last_entry": {}, "shop_created": {},
+		},
+		"bills": {
+			"shop_invoice_unique": {unique: true}, "shop_idempotency_unique": {unique: true}, "shop_created": {},
+			"shop_creator_created": {}, "shop_customer_date": {}, "shop_bill_date": {}, "shop_grand_total": {}, "shop_order": {},
+		},
+		"khata_entries": {
+			"shop_customer_created": {}, "shop_bill": {}, "shop_reversed_unique": {unique: true}, "shop_type_date": {}, "shop_created": {},
+		},
 	}
 	for coll, indexes := range want {
 		got := listIndexes(t, e.db.DB().Collection(coll))
@@ -176,6 +187,13 @@ func TestIndexes(t *testing.T) {
 	// Products without a barcode must not collide.
 	if pf := listIndexes(t, e.db.DB().Collection("products"))["shop_barcode_unique"]["partialFilterExpression"]; pf == nil {
 		t.Error("products.shop_barcode_unique is not partial")
+	}
+	// Customers without a phone must not collide; an entry is reversed once.
+	if pf := listIndexes(t, e.db.DB().Collection("shop_customers"))["shop_phone_unique"]["partialFilterExpression"]; pf == nil {
+		t.Error("shop_customers.shop_phone_unique is not partial")
+	}
+	if pf := listIndexes(t, e.db.DB().Collection("khata_entries"))["shop_reversed_unique"]["partialFilterExpression"]; pf == nil {
+		t.Error("khata_entries.shop_reversed_unique is not partial")
 	}
 	// Invited memberships have no userId, so the user/shop index is partial.
 	if pf := listIndexes(t, e.db.DB().Collection("memberships"))["user_shop_unique"]["partialFilterExpression"]; pf == nil {

@@ -57,6 +57,13 @@ func connect(t *testing.T) *database.Mongo {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
+	// Bills, cancellations and khata payments run in multi-document
+	// transactions, which a standalone mongod rejects.
+	if err := db.CheckTransactions(ctx); err != nil {
+		_ = db.Disconnect(ctx)
+		t.Fatalf("TEST_MONGO_URI must point at a replica set (transactions are required; run `make docker-up`, "+
+			"or start mongod with --replSet rs0 and run rs.initiate()): %v", err)
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

@@ -69,3 +69,17 @@ func List(c fiber.Ctx, data any, meta PageMeta) error {
 func Accepted(c fiber.Ctx, data any) error {
 	return JSON(c, http.StatusAccepted, data, nil)
 }
+
+// ListWithSummaryResponse is a list envelope with an extra top-level
+// summary block (aggregates over every matching item, not just the page).
+type ListWithSummaryResponse struct {
+	Data    any      `json:"data"`
+	Meta    PageMeta `json:"meta"`
+	Summary any      `json:"summary"`
+}
+
+// ListWithSummary writes a 200 list response with pagination metadata and
+// a summary block.
+func ListWithSummary(c fiber.Ctx, data any, meta PageMeta, summary any) error {
+	return c.Status(http.StatusOK).JSON(ListWithSummaryResponse{Data: data, Meta: meta, Summary: summary})
+}

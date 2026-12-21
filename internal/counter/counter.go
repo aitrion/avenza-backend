@@ -1,5 +1,5 @@
 // Package counter owns the counters collection: atomic per-shop sequences
-// (generated SKUs now; invoice and order numbers in later milestones).
+// (generated SKUs, invoice numbers per financial year; order numbers in M6).
 // A sequence is one document incremented with findOneAndUpdate, so two
 // concurrent callers never get the same number.
 package counter
@@ -23,6 +23,9 @@ const CollectionName = "counters"
 // the stored document ID).
 const (
 	SequenceSKU = "sku"
+	// SequenceInvoicePrefix + financial year ("invoice:2026-27") numbers a
+	// shop's bills; it restarts every financial year.
+	SequenceInvoicePrefix = "invoice:"
 )
 
 // Repository is the only code that touches the counters collection.
@@ -54,8 +57,30 @@ func Key(shopID bson.ObjectID, name string) string {
 	return shopID.Hex() + ":" + name
 }
 
+// Ensure creates the shop's named sequence at 0 if it does not exist,
+// without changing an existing one. Call it outside a transaction before
+// Next runs inside one, so concurrent transactions never race to insert
+// the same counter document (a duplicate-key error would abort them).
+func (r *Repository) Ensure(ctx context.Context, shopID bson.ObjectID, name string) error {
+	if shopID.IsZero() || strings.TrimSpace(name) == "" {
+		return errors.New("counter: shop and name are required")
+	}
+	_, err := r.coll.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: Key(shopID, name)}},
+		bson.D{{Key: "$setOnInsert", Value: bson.D{
+			{Key: "shopId", Value: shopID}, {Key: "name", Value: name}, {Key: "seq", Value: int64(0)}, {Key: "updatedAt", Value: r.now().UTC()},
+		}}},
+		options.UpdateOne().SetUpsert(true),
+	)
+	if err != nil && !mongo.IsDuplicateKeyError(err) {
+		return fmt.Errorf("counter: ensure %s: %w", name, err)
+	}
+	return nil
+}
+
 // Next atomically increments the shop's named sequence and returns the new
-// value (the first call returns 1).
+// value (the first call returns 1). Inside a transaction the increment
+// commits or rolls back with it, so an aborted bill leaves no gap.
 func (r *Repository) Next(ctx context.Context, shopID bson.ObjectID, name string) (int64, error) {
 	if shopID.IsZero() || strings.TrimSpace(name) == "" {
 		return 0, errors.New("counter: shop and name are required")

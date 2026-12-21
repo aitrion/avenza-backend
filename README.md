@@ -38,7 +38,7 @@ cmd/admin/               operator CLI (create-super-admin)
 api/openapi.yaml         API contract (embedded and served in non-production)
 internal/app/            composition root: builds repositories, services, middleware and handlers
 internal/platform/       config, database, logger, httpx, middleware, reqctx, authctx,
-                         validation, password (argon2id), ratelimit, mailer (SMTP)
+                         validation, password (argon2id), ratelimit, mailer (SMTP), transactions
 internal/server/         Fiber app assembly and route mounting
 internal/health/         health endpoints
 internal/auth/           register, OTP, login, sessions, password reset/change, invitation accept
@@ -50,7 +50,10 @@ internal/shop/shophttp/  shop-scoped and public shop HTTP handlers (subpackage t
 internal/staff/          employees: invite, list, permission toggles, disable/enable, owner invites
 internal/catalog/        categories and products, plus the product-centric stock views (stock-in, adjust, summary, low stock)
 internal/inventory/      the only writer of stock: inventory records, stock_movements ledger, Apply for bills and orders
-internal/counter/        atomic per-shop sequences (generated SKUs)
+internal/counter/        atomic per-shop sequences (generated SKUs, invoice numbers per financial year)
+internal/customer/       shop customers (POS lookup, stats, khata balance) and account linking by phone (D12)
+internal/billing/        POS bills: calculation engine, preview, create and cancel in one transaction
+internal/khata/          khata ledger: bill and manual debits, payments allocated to bill dues, reversals
 internal/admin/          platform admin: dashboard, shops, customers, audit-log reads
 internal/platformsettings/ platform settings (single document)
 internal/audit/          audit log writes and reads
@@ -194,6 +197,23 @@ Web clients send `X-Client: web` and receive the refresh token in the `avenza_rt
 | GET | `/api/v1/shops/{shopId}/stock-movements` | Stock ledger: `productId`, `type`, `from`, `to`, `page`, `pageSize` (`inventory.view`) |
 | GET | `/api/v1/shops/{shopId}/inventory/summary` | Product counts, units, low/out counts, stock value (`inventory.view`) |
 | GET | `/api/v1/shops/{shopId}/inventory/low-stock` | Low and out-of-stock products, out first: `limit` (`inventory.view`) |
+| GET | `/api/v1/shops/{shopId}/customers` | Search shop customers: `q` (name or phone), `hasBalance`, `sort`, `page`, `pageSize` (`customer.view`) |
+| GET | `/api/v1/shops/{shopId}/customers/lookup` | Exact phone lookup for the POS: `phone` (`customer.view`) |
+| POST | `/api/v1/shops/{shopId}/customers` | Create a shop customer; links an AVENZA account with the same verified phone (`customer.create`) |
+| GET | `/api/v1/shops/{shopId}/customers/{customerId}` | Shop customer with stats and khata balance (`customer.view`) |
+| PATCH | `/api/v1/shops/{shopId}/customers/{customerId}` | Edit a shop customer (`customer.manage`) |
+| GET | `/api/v1/shops/{shopId}/customers/{customerId}/bills` | A customer's bills: `status`, `paymentStatus` (comma list), `page`, `pageSize` (`customer.view`) |
+| POST | `/api/v1/shops/{shopId}/bills/preview` | Calculate a bill without saving it; lenient on payment, due and stock (`bill.create`) |
+| POST | `/api/v1/shops/{shopId}/bills` | Create a bill: invoice number, stock, khata due, in one transaction; needs `Idempotency-Key` (`bill.create`) |
+| GET | `/api/v1/shops/{shopId}/bills` | Search bills with a summary: `q`, `from`, `to`, `status`, `paymentStatus`, `paymentMethod`, `createdBy`, `sort` (`bill.view_own` or `bill.view_all`) |
+| GET | `/api/v1/shops/{shopId}/bills/{billId}` | Full bill (invoice); own bills only without `bill.view_all` |
+| POST | `/api/v1/shops/{shopId}/bills/{billId}/cancel` | Cancel a bill with a reason: restores stock, reverses the remaining due (`bill.cancel`) |
+| GET | `/api/v1/shops/{shopId}/khata` | Khata accounts with a pending summary: `q`, `onlyPending`, `sort` (`khata.view`) |
+| GET | `/api/v1/shops/{shopId}/khata/summary` | Total pending, customers with dues, collected this month (`khata.view`) |
+| GET | `/api/v1/shops/{shopId}/customers/{customerId}/khata` | A customer's khata ledger, newest first (`khata.view`) |
+| POST | `/api/v1/shops/{shopId}/customers/{customerId}/khata/debits` | Record a manual credit sale (`khata.manage`) |
+| POST | `/api/v1/shops/{shopId}/customers/{customerId}/khata/payments` | Record a payment, against one bill or oldest dues first (`khata.manage`) |
+| POST | `/api/v1/shops/{shopId}/khata/entries/{entryId}/reverse` | Reverse a manual debit or a payment once (`khata.manage`) |
 | GET | `/api/v1/marketplace/shops/{shopId}/payment-qr` | Public payment QR image of a visible, active marketplace shop |
 
 ## Commands

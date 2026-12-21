@@ -15,11 +15,14 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/admin"
 	"github.com/mr-keshavraj/avenza-backend/internal/audit"
 	"github.com/mr-keshavraj/avenza-backend/internal/auth"
+	"github.com/mr-keshavraj/avenza-backend/internal/billing"
 	"github.com/mr-keshavraj/avenza-backend/internal/catalog"
 	"github.com/mr-keshavraj/avenza-backend/internal/counter"
+	"github.com/mr-keshavraj/avenza-backend/internal/customer"
 	"github.com/mr-keshavraj/avenza-backend/internal/health"
 	"github.com/mr-keshavraj/avenza-backend/internal/inventory"
 	"github.com/mr-keshavraj/avenza-backend/internal/invitation"
+	"github.com/mr-keshavraj/avenza-backend/internal/khata"
 	"github.com/mr-keshavraj/avenza-backend/internal/membership"
 	"github.com/mr-keshavraj/avenza-backend/internal/notification"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
@@ -64,6 +67,9 @@ type App struct {
 	Audit       *audit.Service
 	Catalog     *catalog.Service
 	Inventory   *inventory.Service
+	Customers   *customer.Service
+	Billing     *billing.Service
+	Khata       *khata.Service
 	Sender      mailer.Sender
 	// AuthMiddleware and TenantContext are the seams shop-scoped routes
 	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
@@ -91,11 +97,14 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	categoryRepo := catalog.NewCategoryRepository(mdb)
 	productRepo := catalog.NewProductRepository(mdb)
 	inventoryRepo := inventory.NewRepository(mdb)
+	customerRepo := customer.NewRepository(mdb)
+	billRepo := billing.NewRepository(mdb)
+	khataRepo := khata.NewRepository(mdb)
 
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo, shopRepo, shopAssets,
-		counterRepo, categoryRepo, productRepo, inventoryRepo} {
+		counterRepo, categoryRepo, productRepo, inventoryRepo, customerRepo, billRepo, khataRepo} {
 		if err := r.EnsureIndexes(ictx); err != nil {
 			return nil, err
 		}
@@ -121,7 +130,10 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	emailer := notification.NewEmailer(sender, cfg.App.WebOrigin)
 
 	auditSvc := audit.NewService(auditRepo, log)
-	userSvc := user.NewService(userRepo, auditSvc)
+	// D12: when a verified account's phone changes, shop customers with
+	// that phone are linked to it (the linker needs only the customer
+	// repository, so it is built before the user service).
+	userSvc := user.NewService(userRepo, auditSvc, user.WithPhoneLinker(customer.NewLinker(customerRepo, log)))
 	platformSvc := platformsettings.NewService(platformsettings.NewRepository(mdb), auditSvc)
 	// The directory (shop name/status/validity) is built first: memberships
 	// and invitations need it, and the shop service needs staff, which
@@ -147,6 +159,21 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	})
 	catalogSvc := catalog.NewService(catalog.Deps{
 		Categories: categoryRepo, Products: productRepo, Stock: inventorySvc, Sequences: counterRepo, Shops: shopSvc, Audit: auditSvc,
+	})
+
+	// Bills, cancellations and khata payments are multi-document
+	// transactions. Khata posts entries through the ledger, which billing
+	// also uses inside its bill transactions; khata allocates payments to
+	// bill dues through the billing service.
+	tx := db.Transactor()
+	customerSvc := customer.NewService(customerRepo, userSvc)
+	ledger := khata.NewLedger(khataRepo, customerSvc)
+	billingSvc := billing.NewService(billing.Deps{
+		Repo: billRepo, Products: catalogSvc, Stock: inventorySvc, Sequences: counterRepo, Shops: shopSvc,
+		Customers: customerSvc, Ledger: ledger, Tx: tx, Users: userSvc, Audit: auditSvc,
+	})
+	khataSvc := khata.NewService(khata.Deps{
+		Repo: khataRepo, Ledger: ledger, Accounts: customerSvc, Bills: billingSvc, Tx: tx, Users: userSvc, Audit: auditSvc,
 	})
 
 	authCfg := auth.DefaultConfig(cfg.Auth.JWTAccessSecret, cfg.Auth.JWTAccessSecretPrevious, cfg.Auth.OTPHMACSecret)
@@ -180,6 +207,9 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			staff.NewHandler(staffSvc, validator, authn, tenant),
 			catalog.NewHandler(catalogSvc, validator, authn, tenant),
 			inventory.NewHandler(inventorySvc, authn, tenant),
+			customer.NewHandler(customerSvc, validator, authn, tenant),
+			billing.NewHandler(billingSvc, validator, authn, tenant),
+			khata.NewHandler(khataSvc, validator, authn, tenant),
 		},
 	})
 
@@ -187,7 +217,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		HTTP:  httpApp,
 		Users: userSvc, Memberships: membershipSvc, Invitations: invitationSvc, Auth: authSvc,
 		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
-		Catalog: catalogSvc, Inventory: inventorySvc,
+		Catalog: catalogSvc, Inventory: inventorySvc, Customers: customerSvc, Billing: billingSvc, Khata: khataSvc,
 		AuthMiddleware: authMW,
 		TenantContext:  tenant,
 	}, nil

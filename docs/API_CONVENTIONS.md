@@ -120,7 +120,7 @@ Error (the single shape for every error):
 | `internal_error` | 500 |
 | `service_unavailable` | 503 |
 
-Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee), `sku_taken`, `barcode_taken`, `category_name_taken` (409, details `[{field, rule: "unique", message}]`), `insufficient_stock` (409, details `{productId, available, reserved, requested}`). Planned: `idempotency_key_reused`.
+Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee), `sku_taken`, `barcode_taken`, `category_name_taken` (409, details `[{field, rule: "unique", message}]`), `insufficient_stock` (409, details `{productId, available, reserved, requested}`), `idempotency_key_reused` (409), `product_inactive` (409, details `{productId}`: an inactive product on a bill), `customer_required_for_due` (400: a bill with a due needs a shop customer or a walk-in phone; details `[{field: "customer", rule: "required", message}]`), `amount_exceeds_balance` (409: a khata payment above what the customer owes, or above the named bill's due).
 
 A concurrent edit that keeps losing the optimistic-concurrency race on a shop returns `409 conflict`; the client can retry.
 
@@ -153,8 +153,8 @@ A concurrent edit that keeps losing the optimistic-concurrency race on a shop re
 
 ## Idempotency
 
-- `POST /shops/{shopId}/bills` and `POST /orders` **require** an `Idempotency-Key` header (a client-generated UUID v4, one per logical attempt, reused on retries).
-- Same key and same payload: the original result is returned (same status and body).
+- `POST /shops/{shopId}/bills` and `POST /orders` **require** an `Idempotency-Key` header: 1–128 visible ASCII characters, a client-generated UUID v4 recommended, one per logical attempt, reused on retries. A missing or malformed key is `400 validation_failed` on `Idempotency-Key`.
+- Same key and same payload: the original result is returned (`201` with the bill as it is now, which may include khata payments or a cancellation since). The payload is compared by a SHA-256 hash of the parsed body, stored on the bill.
 - Same key with a different payload: `409 idempotency_key_reused`.
 - Keys are scoped per shop for bills and per customer for orders.
 

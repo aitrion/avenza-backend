@@ -239,6 +239,27 @@ func (r *ProductRepository) FindInShop(ctx context.Context, shopID, id bson.Obje
 	return r.findOne(ctx, inShop(shopID, id))
 }
 
+// FindByIDs loads several products of the shop, keyed by ID. Products not
+// in the shop are missing from the map.
+func (r *ProductRepository) FindByIDs(ctx context.Context, shopID bson.ObjectID, ids []bson.ObjectID) (map[bson.ObjectID]Product, error) {
+	out := map[bson.ObjectID]Product{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	cur, err := r.coll.Find(ctx, bson.D{{Key: "shopId", Value: shopID}, {Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
+	if err != nil {
+		return nil, fmt.Errorf("catalog: find products: %w", err)
+	}
+	var docs []Product
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("catalog: decode products: %w", err)
+	}
+	for _, p := range docs {
+		out[p.ID] = p
+	}
+	return out, nil
+}
+
 // FindByCode loads the shop's product with this exact barcode, else this SKU.
 func (r *ProductRepository) FindByCode(ctx context.Context, shopID bson.ObjectID, code string) (Product, error) {
 	p, err := r.findOne(ctx, bson.D{{Key: "shopId", Value: shopID}, {Key: "barcode", Value: code}})
