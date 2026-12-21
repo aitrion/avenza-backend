@@ -2,7 +2,7 @@
 
 The Go API for **AVENZA**: a multi-shop retail platform combining POS billing, inventory and a local pickup marketplace. One modular-monolith API serves the Next.js web app (customer, business, platform admin) and the Flutter mobile apps.
 
-> **Status:** V1 Milestone 1 (auth and identity) is implemented: registration with email OTP, login by email or phone, rotating refresh sessions, password reset and change, profile, memberships with effective permissions, and invitation preview and accept. Shops, catalogue, inventory, billing and orders follow in M2 to M6. See [docs/V1_PLAN.md](docs/V1_PLAN.md) and [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
+> **Status:** V1 Milestone 1 (auth and identity) is implemented: registration with email OTP, login by email or phone, rotating refresh sessions, password reset and change, profile, memberships with effective permissions, and invitation preview and accept. Milestone 2 is implemented: the platform-admin API (dashboard, shop onboarding and lifecycle, customers, platform settings, audit log), shop profile, tax, invoice, marketplace and payment settings, and employee management. Catalogue, inventory, billing and orders follow in M3 to M6. See [docs/V1_PLAN.md](docs/V1_PLAN.md) and [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Tech stack
 
@@ -43,10 +43,14 @@ internal/server/         Fiber app assembly and route mounting
 internal/health/         health endpoints
 internal/auth/           register, OTP, login, sessions, password reset/change, invitation accept
 internal/user/           user accounts and /me
-internal/membership/     memberships, permissions, TenantContext and RequirePermission
-internal/invitation/     invitations (create is service-level until M2 adds the staff API)
-internal/shop/           minimal shop read model used by memberships (M2 owns the shop module)
-internal/audit/          audit log writes
+internal/membership/     memberships (incl. invited), permissions, employee toggles, TenantContext and RequirePermission
+internal/invitation/     invitations (create, resend, accept; linked to invited memberships)
+internal/shop/           shops: model, validation, settings (tax, invoice, marketplace, payment), QR assets
+internal/shop/shophttp/  shop-scoped and public shop HTTP handlers (subpackage to avoid an import cycle)
+internal/staff/          employees: invite, list, permission toggles, disable/enable, owner invites
+internal/admin/          platform admin: dashboard, shops, customers, audit-log reads
+internal/platformsettings/ platform settings (single document)
+internal/audit/          audit log writes and reads
 internal/notification/   transactional email templates
 tests/integration/       tests against real MongoDB (build tag: integration)
 docs/                    product and engineering docs
@@ -143,6 +147,36 @@ Web clients send `X-Client: web` and receive the refresh token in the `avenza_rt
 | GET | `/api/v1/me` | Current user (Bearer) |
 | PATCH | `/api/v1/me` | Update name or phone (Bearer) |
 | GET | `/api/v1/me/memberships` | Shops the user belongs to, with role, effective permissions and shop validity (Bearer) |
+| GET | `/api/v1/admin/dashboard` | Platform stats: shop and customer counts, recent shops and activity (super admin) |
+| GET | `/api/v1/admin/shops` | List shops: `q`, `status`, `sort`, `page`, `pageSize` (super admin) |
+| POST | `/api/v1/admin/shops` | Onboard a shop and email the owner invitation (super admin) |
+| GET | `/api/v1/admin/shops/{shopId}` | Shop detail with owner invitation state (super admin) |
+| PATCH | `/api/v1/admin/shops/{shopId}` | Edit a shop, including validity dates (super admin) |
+| POST | `/api/v1/admin/shops/{shopId}/suspend` | Suspend with a reason (super admin) |
+| POST | `/api/v1/admin/shops/{shopId}/activate` | Reactivate a suspended shop (super admin) |
+| POST | `/api/v1/admin/shops/{shopId}/resend-invite` | Resend the owner invitation (202, super admin) |
+| GET | `/api/v1/admin/customers` | List customer accounts: `q`, `page`, `pageSize` (super admin) |
+| GET | `/api/v1/admin/customers/{userId}` | Customer detail (super admin) |
+| GET | `/api/v1/admin/settings` | Platform settings (super admin) |
+| PATCH | `/api/v1/admin/settings` | Update platform settings (super admin) |
+| GET | `/api/v1/admin/audit-logs` | Audit log, newest first, optional `shopId` (super admin) |
+| GET | `/api/v1/shops/{shopId}` | Shop profile and settings (`shop.view`) |
+| PATCH | `/api/v1/shops/{shopId}` | Edit profile, address, contact, location (`shop.update`) |
+| PATCH | `/api/v1/shops/{shopId}/settings/tax` | GST and tax settings (`shop.settings.tax`) |
+| PATCH | `/api/v1/shops/{shopId}/settings/invoice` | Invoice prefix, footer, terms (`shop.settings.invoice`) |
+| PATCH | `/api/v1/shops/{shopId}/settings/marketplace` | Marketplace visibility and ordering options (`shop.update`) |
+| PATCH | `/api/v1/shops/{shopId}/settings/payment` | Accepted payment modes, UPI ID, bank details (`shop.settings.payment`) |
+| GET | `/api/v1/shops/{shopId}/settings/payment/qr` | Download the payment QR image (`shop.view`) |
+| PUT | `/api/v1/shops/{shopId}/settings/payment/qr` | Upload the payment QR image, base64 JSON, at most 300 KB (`shop.settings.payment`) |
+| DELETE | `/api/v1/shops/{shopId}/settings/payment/qr` | Remove the payment QR image (`shop.settings.payment`) |
+| GET | `/api/v1/shops/{shopId}/employees` | List employees and pending invites (`staff.view`) |
+| GET | `/api/v1/shops/{shopId}/employees/permission-options` | Permission toggles an owner can change (`staff.view`) |
+| POST | `/api/v1/shops/{shopId}/employees` | Invite an employee by email (`staff.manage`) |
+| PATCH | `/api/v1/shops/{shopId}/employees/{membershipId}` | Change an employee's permission toggles (`staff.manage`) |
+| POST | `/api/v1/shops/{shopId}/employees/{membershipId}/disable` | Disable an employee (`staff.manage`) |
+| POST | `/api/v1/shops/{shopId}/employees/{membershipId}/enable` | Re-enable an employee (`staff.manage`) |
+| POST | `/api/v1/shops/{shopId}/employees/{membershipId}/resend-invite` | Resend an employee invitation (202, `staff.manage`) |
+| GET | `/api/v1/marketplace/shops/{shopId}/payment-qr` | Public payment QR image of a visible, active marketplace shop |
 
 ## Commands
 

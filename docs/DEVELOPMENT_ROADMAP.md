@@ -13,9 +13,9 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 1 | Finalise requirements and Figma UI/UX | ✅ requirements ([V1_PLAN.md](V1_PLAN.md)); UI follows the jai-mata-di reference app | — |
 | 2 | Backend and frontend initial setup | ✅ live (see below) | — |
 | 3 | Authentication, OTP and role permissions | 🟡 in progress | M1 |
-| 4 | Super Admin dashboard and shop onboarding | ⬜ | M2 |
+| 4 | Super Admin dashboard and shop onboarding | 🟡 backend implemented | M2 |
 | 5 | Shop Owner dashboard | ⬜ | M5 |
-| 6 | Employee management | ⬜ | M2 |
+| 6 | Employee management | 🟡 backend implemented | M2 |
 | 7 | Product and inventory management | ⬜ | M3 |
 | 8 | Billing and A4 PDF invoices | ⬜ | M4 |
 | 9 | Customer management and Khata Book | ⬜ | M4 |
@@ -66,6 +66,24 @@ Backend implemented on `feature/v1-auth` (not merged yet). The web auth pages ar
 - [x] `api/openapi.yaml` covers every M1 endpoint; an integration test fails if routes and spec drift apart
 
 Design: [AUTH_DESIGN.md](AUTH_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
+
+## Phases 4 and 6 (M2): platform admin, shops and employees
+
+Backend implemented on `feature/v1-admin-shops-staff` (branched from `feature/v1-auth`, not merged yet).
+
+- [x] Platform dashboard: shop counts (total, active, suspended, expired, expiring within 30 days), customer counts (total, new this month), recent shops and recent audit activity
+- [x] Shops CRUD for the Super Admin: onboarding with validity dates (default from platform settings), search, status filter and sort, edit, suspend with a reason, activate; every write audited
+- [x] Owner invitation sent on onboarding and resendable; shop detail shows whether it is pending, accepted or expired
+- [x] Customers list and detail (accounts with no shop membership and no platform role)
+- [x] Platform settings (name, support contact, default validity, marketplace switch) and the platform audit log
+- [x] Shop profile, tax (GST), invoice and marketplace settings for the shop's owner; staff can view
+- [x] Payment details (M2 addendum): accepted modes (cash, UPI, bank transfer), UPI ID, bank account and a payment QR image, with a public QR endpoint for marketplace shops. No payment gateway (D14); the checkout side ships in M6.
+- [x] Employees: invite by email, list with pending invites, permission toggles (add customers, give discounts), disable, enable, resend invite
+- [x] Tenant middleware reads real shop status and validity
+- [x] OpenAPI 0.3.0 covers every M2 endpoint; cross-shop, permission and lifecycle integration tests
+- [ ] Web: platform-admin console, business shell and shop picker, shop settings, employees
+
+Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shops, `shop_assets`, `platform_settings`, invited memberships) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (payment permission, employee toggles).
 
 ## Business rules every phase must respect
 

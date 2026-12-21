@@ -2,7 +2,7 @@
 
 MongoDB with **shared collections and shop-level tenant isolation**. Every shop-owned document carries `shopId`.
 
-> **Status:** the identity collections (`users`, `sessions`, `otp_verifications`, `memberships`, `invitations`, `audit_logs`) are implemented (M1). The rest is the V1 design. Each module creates its own indexes at startup with idempotent `createIndexes` calls. Review this document before adding a collection.
+> **Status:** the identity collections (`users`, `sessions`, `otp_verifications`, `memberships`, `invitations`, `audit_logs`) are implemented (M1). `shops`, `shop_assets` and `platform_settings` are implemented (M2). The rest is the V1 design. Each module creates its own indexes at startup with idempotent `createIndexes` calls. Review this document before adding a collection.
 
 ## Conventions
 
@@ -36,13 +36,16 @@ lastLoginAt?, createdAt, updatedAt
 **`memberships`**: links a user to a shop. This is the foundation of RBAC and tenant access.
 
 ```
-_id, shopId, userId, role: "owner" | "employee",
+_id, shopId, userId?, role: "owner" | "employee",
 permissionOverrides: { grant: [string], revoke: [string] },
-status: "active" | "disabled",
-invitedBy?, joinedAt, createdAt, updatedAt
+status: "invited" | "active" | "disabled",
+email?, name?, phone? (E.164),               // invitee details, set when invited
+invitedBy?, invitedAt?, joinedAt?, createdAt, updatedAt
 ```
 
-A membership is created when an invitation is accepted. Pending invitations live in `invitations`.
+Since M2 a membership is created **when the invitation is sent**, with `status: "invited"` and no `userId`. This lets the staff list show pending people and stores their role and overrides. Accepting the invitation sets `userId`, `status: "active"` and `joinedAt` with one conditional update (`{_id, status: "invited"}`). A membership that is disabled before it is accepted keeps no `userId`; enabling it returns it to `invited` and sends a fresh invitation. `joinedAt` is absent until the person has joined.
+
+Both uniqueness rules are **partial** indexes: one membership per user per shop (only where `userId` is an ObjectId) and one membership per invited email per shop (only where `email` is a string). The M1 non-partial `user_shop_unique` index is dropped and recreated as partial at startup; the migration is idempotent and covered by an integration test.
 
 **`sessions`**: refresh-token sessions (see [AUTH_DESIGN.md](AUTH_DESIGN.md)). Every rotation inserts a new document in the same family; the old one keeps its hash for reuse detection until it expires.
 
@@ -63,31 +66,45 @@ consumedAt?, createdAt
 **`invitations`**: shop owner and employee invites.
 
 ```
-_id, shopId, email, phone?, name?, role: "owner" | "employee",
+_id, shopId, membershipId?, email, phone?, name?, role: "owner" | "employee",
 permissionOverrides?: { grant, revoke },
 tokenHash (SHA-256), invitedBy, expiresAt (7 days), acceptedAt?, acceptedBy?, revokedAt?, createdAt
 ```
+
+`membershipId` (M2) points at the invited membership. Accepting such an invitation activates that membership with the role and overrides stored on it, not the ones copied onto the invitation. Resending revokes the earlier invitations for the same membership. An invitation's state is derived: `accepted` when `acceptedAt` is set, `expired` when revoked or past `expiresAt`, otherwise `pending`.
 
 ### Shops and customers
 
 **`shops`**
 
 ```
-_id, name, slug (unique), ownerName, gstin?,
-contact: { phone?, email },                 // email receives the owner invitation
-address: { line1?, city?, district, state, pinCode, country: "IN" },
-location?: { type: "Point", coordinates: [lng, lat] },   // optional map position
+_id, name, slug (unique, stable on rename), ownerName, gstin?, businessType?,
+owner: { email, phone? },                    // where the owner invitation is sent
+contact: { phone?, email? },                 // public shop contact
+address: { line1?, line2?, city?, district?, state?, pinCode, country: "IN" },
+location?: { type: "Point", coordinates: [lng, lat] },   // GeoJSON, optional map position
 validFrom: "YYYY-MM-DD", validTo: "YYYY-MM-DD",          // inclusive, Asia/Kolkata
 status: "pending_setup" | "active" | "suspended",
+suspendedReason?, suspendedAt?,
 marketplace: { visible: bool, acceptsOrders: bool, acceptsRequests: bool /* unused in V1, kept equal to acceptsOrders */, offersDelivery: bool },
 settings: {
-  tax: { gstRegistered: bool, pricesIncludeTax: bool },
-  invoice: { prefix, footerNote?, resetSequence: "financial_year" | "never" }
+  tax: { gstRegistered: bool, pricesIncludeTax: bool, defaultTaxRateBps: 0 | 500 | 1200 | 1800 | 2800 },
+  invoice: { prefix, footerNote?, termsText?, showGstBreakup: bool },
+  payment: {
+    acceptCash: bool, acceptUpi: bool, acceptBankTransfer: bool,
+    upiId?, upiName?, hasQrImage: bool,
+    bank?: { accountName, accountNumber, ifsc, bankName, branch? }
+  }
 },
-createdBy, createdAt, updatedAt
+createdBy?, version, createdAt, updatedAt
 ```
 
-Mandatory at onboarding: `name`, `ownerName`, `address.pinCode` (D9). A shop is usable by its staff and visible on the marketplace only while `status` is not `suspended` and today is within `validFrom`..`validTo` (D8).
+Mandatory at onboarding: `name`, `ownerName`, `owner.email`, `address.pinCode` (D9). A shop is usable by its staff and visible on the marketplace only while `status` is not `suspended` and today is within `validFrom`..`validTo` (D8). Shops are never deleted, except that the onboarding call removes a shop it has just created if the owner invitation cannot be stored (compensation; there are no transactions in M2).
+
+- **`version`** is incremented on every write. Updates replace the document only if `version` still matches (optimistic concurrency, retried up to 4 times). Documents from before M2 have no `version` and match as 0.
+- **Defaults on create:** invoice prefix `INV`, `showGstBreakup: true`, `pricesIncludeTax: true`, `gstRegistered` true only when a GSTIN is given, `acceptCash: true`, marketplace off.
+- **Payment settings** are shown to customers at checkout (M6). Enabling UPI needs a UPI ID or an uploaded QR image; enabling bank transfer needs complete bank details; at least one mode must stay enabled. The QR image itself lives in `shop_assets`; `hasQrImage` mirrors whether it exists. Audit entries for payment changes record only the last 4 digits of the account number and never the full UPI ID.
+- `invoice.resetSequence` from the V1 design is not stored yet; numbering is decided in M4.
 
 **`shop_customers`**: a shop's own customer record. `userId` is set when the phone matches a registered user (D12); most walk-in customers have no account.
 
@@ -197,7 +214,24 @@ entity?: { type, id }, summary (safe facts only, never secrets),
 requestId, ip?, createdAt
 ```
 
-**`platform_settings`** (M2): one document of platform-level options.
+**`platform_settings`** (M2): one document, `_id: "platform"`. Defaults apply until the first save.
+
+```
+_id: "platform", platformName (default "AVENZA"), supportEmail?, supportPhone? (E.164),
+defaultValidityDays (default 365, 1..3650), marketplaceEnabled (default true),
+updatedBy?, updatedAt
+```
+
+`defaultValidityDays` sets `validTo` when a shop is onboarded without one. `marketplaceEnabled: false` hides every shop's public data (today: the payment QR endpoint).
+
+**`shop_assets`** (M2): small binary files that belong to a shop, stored in MongoDB until object storage is in use. Today only the payment QR image.
+
+```
+_id, shopId, kind: "payment_qr", contentType: "image/png" | "image/jpeg" | "image/webp",
+data (binary, ≤ 300 KB), sizeBytes, updatedBy, updatedAt
+```
+
+One document per shop and kind (unique index). Uploads are checked by magic bytes, not only by the declared type.
 
 Plans and subscriptions are out of scope for V1.
 
@@ -207,6 +241,8 @@ Plans and subscriptions are out of scope for V1.
 users 1─* memberships *─1 shops
 users 1─* sessions
 shops 1─* invitations, categories, products, inventory, bills, orders, audit_logs
+shops 1─* shop_assets
+memberships 1─* invitations (membershipId)
 categories 1─* products 1─1 inventory
 products 1─* stock_movements *─1 (bills | orders | adjustments)
 shops 1─* shop_customers *─0..1 users
@@ -232,8 +268,11 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 |---|---|---|
 | users | `{email: 1}` unique | login and uniqueness |
 | users | `{phone: 1}` unique, partial (phone is a string) | phone login and uniqueness |
-| memberships | `{userId: 1, shopId: 1}` unique | one membership per user per shop; tenant lookup |
+| users | `{createdAt: -1}` | platform customer list |
+| memberships | `{userId: 1, shopId: 1}` unique, partial (userId is an ObjectId) | one membership per user per shop; tenant lookup |
+| memberships | `{shopId: 1, email: 1}` unique, partial (email is a string) | one invite per email per shop |
 | memberships | `{shopId: 1, status: 1}` | staff lists |
+| memberships | `{shopId: 1, role: 1}` | owner lookup |
 | sessions | `{tokenHash: 1}` unique | refresh lookup |
 | sessions | `{userId: 1, revokedAt: 1}` | logout-all |
 | sessions | `{familyId: 1}` | family revocation |
@@ -243,10 +282,14 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | otp_verifications | `{expiresAt: 1}` TTL (1 day after) | cleanup, keeping a short abuse-investigation window |
 | invitations | `{tokenHash: 1}` unique | preview and accept |
 | invitations | `{shopId: 1, email: 1, createdAt: -1}` | pending invites per shop, duplicate revocation |
-| audit_logs | `{shopId: 1, createdAt: -1}`; `{"actor.userId": 1, createdAt: -1}` | audit views |
-| shops | `{slug: 1}` unique | public URLs |
+| invitations | `{membershipId: 1, createdAt: -1}` partial | latest invitation per membership, resend revocation |
+| audit_logs | `{shopId: 1, createdAt: -1}`; `{"actor.userId": 1, createdAt: -1}`; `{createdAt: -1}` | audit views |
+| shops | `{slug: 1}` unique, partial (slug is a string) | public URLs |
+| shops | `{createdAt: -1}`; `{status: 1, createdAt: -1}` | admin shop list and status filter |
+| shops | `{name: 1}` with collation `en`, strength 2 | case-insensitive name sort |
 | shops | `{"address.pinCode": 1, status: 1, "marketplace.visible": 1}` | PIN-code discovery |
-| shops | `{validTo: 1}` | expired-shop counts |
+| shops | `{validTo: 1}` | expired and expiring-soon counts |
+| shop_assets | `{shopId: 1, kind: 1}` unique | one asset per kind per shop |
 | shops | `{location: "2dsphere"}` (when distance search is needed) | map discovery |
 | shop_customers | `{shopId: 1, phone: 1}` unique, partial | POS lookup by phone, no duplicates |
 | shop_customers | `{userId: 1, shopId: 1}` partial | a customer's shops, bills and Khata |
