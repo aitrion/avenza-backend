@@ -20,10 +20,27 @@ func TestDefaultsMatchDecisionD2(t *testing.T) {
 		t.Error("unknown role has permissions")
 	}
 	// Employees must never hold these by default (V1 plan, section 3).
-	for _, p := range []string{PermShopUpdate, PermShopSettingsTax, PermStaffManage, PermInventoryAdjust, PermInventoryStockIn, PermCatalogManage, PermKhataManage, PermBillCancel, PermBillViewAll, PermReportView} {
+	for _, p := range []string{PermShopUpdate, PermShopSettingsTax, PermStaffManage, PermInventoryAdjust, PermInventoryStockIn, PermCatalogManage, PermCatalogPriceUpdate, PermCatalogCostView, PermKhataManage, PermBillCancel, PermBillViewAll, PermReportView} {
 		if slices.Contains(DefaultPermissions(RoleEmployee), p) {
 			t.Errorf("employee has %s by default", p)
 		}
+	}
+}
+
+// catalog.price.update gates price and tax edits on products (M3): owners
+// have it, employees do not, and it is never an employee toggle.
+func TestCatalogPriceUpdatePermission(t *testing.T) {
+	if !slices.Contains(DefaultPermissions(RoleOwner), PermCatalogPriceUpdate) {
+		t.Error("owner lacks catalog.price.update")
+	}
+	if slices.Contains(DefaultPermissions(RoleEmployee), PermCatalogPriceUpdate) {
+		t.Error("employee has catalog.price.update by default")
+	}
+	if _, ok := ToggleByKey(PermCatalogPriceUpdate); ok {
+		t.Error("catalog.price.update must not be an employee toggle")
+	}
+	if !IsKnown(PermCatalogPriceUpdate) {
+		t.Error("catalog.price.update is not a known permission")
 	}
 }
 
