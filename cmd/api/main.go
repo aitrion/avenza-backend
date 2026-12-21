@@ -14,11 +14,10 @@ import (
 	"github.com/joho/godotenv"
 	"go.uber.org/zap"
 
-	"github.com/mr-keshavraj/avenza-backend/internal/health"
+	"github.com/mr-keshavraj/avenza-backend/internal/app"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/database"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/logger"
-	"github.com/mr-keshavraj/avenza-backend/internal/server"
 )
 
 // version is set at build time: -ldflags "-X main.version=1.2.3".
@@ -69,15 +68,17 @@ func run() error {
 	}()
 	log.Info("mongo connected", zap.String("database", cfg.Mongo.Database))
 
-	app := server.New(server.Deps{
-		Config: cfg,
-		Logger: log,
-		Health: health.NewHandler(health.NewService(db, appVersion, started), log),
-	})
+	application, err := app.New(ctx, cfg, db, log, app.Options{Version: appVersion, Started: started})
+	if err != nil {
+		return err
+	}
+	log.Info("indexes ensured; modules wired",
+		zap.String("smtp", cfg.SMTP.Addr()), zap.String("webOrigin", cfg.App.WebOrigin))
+	httpApp := application.HTTP
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- app.Listen(cfg.HTTP.Addr(), fiber.ListenConfig{DisableStartupMessage: true})
+		serveErr <- httpApp.Listen(cfg.HTTP.Addr(), fiber.ListenConfig{DisableStartupMessage: true})
 	}()
 	log.Info("http server started",
 		zap.String("addr", cfg.HTTP.Addr()),
@@ -95,7 +96,7 @@ func run() error {
 		zap.Duration("timeout", cfg.HTTP.ShutdownTimeout))
 	sctx, cancel := context.WithTimeout(context.Background(), cfg.HTTP.ShutdownTimeout)
 	defer cancel()
-	if err := app.ShutdownWithContext(sctx); err != nil {
+	if err := httpApp.ShutdownWithContext(sctx); err != nil {
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	log.Info("http server stopped")

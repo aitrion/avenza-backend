@@ -1,0 +1,145 @@
+// Package app is the composition root: it constructs every repository,
+// service and handler with plain constructor injection and assembles the
+// HTTP server. cmd/api calls it; integration tests call it with an
+// in-memory mailer and cheap password hashing.
+package app
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"go.uber.org/zap"
+
+	"github.com/mr-keshavraj/avenza-backend/internal/audit"
+	"github.com/mr-keshavraj/avenza-backend/internal/auth"
+	"github.com/mr-keshavraj/avenza-backend/internal/health"
+	"github.com/mr-keshavraj/avenza-backend/internal/invitation"
+	"github.com/mr-keshavraj/avenza-backend/internal/membership"
+	"github.com/mr-keshavraj/avenza-backend/internal/notification"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/database"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/httpx"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/mailer"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/password"
+	"github.com/mr-keshavraj/avenza-backend/internal/server"
+	"github.com/mr-keshavraj/avenza-backend/internal/shop"
+	"github.com/mr-keshavraj/avenza-backend/internal/user"
+)
+
+// Options adjust construction for tests.
+type Options struct {
+	Version string
+	Started time.Time
+	// Sender overrides the mail transport. Defaults to SMTP, or an in-memory
+	// sender under APP_ENV=test.
+	Sender mailer.Sender
+	// PasswordParams overrides argon2id costs (tests use cheap parameters).
+	PasswordParams *password.Params
+	// AuthConfig adjusts token and OTP settings after defaults are applied.
+	AuthConfig func(*auth.Config)
+}
+
+// App is the assembled application.
+type App struct {
+	HTTP *fiber.App
+
+	// Services exposed for operator tools, later milestones and tests.
+	Users       *user.Service
+	Memberships *membership.Service
+	Invitations *invitation.Service
+	Auth        *auth.Service
+	Shops       *shop.Service
+	Audit       *audit.Service
+	Sender      mailer.Sender
+	// AuthMiddleware and TenantContext are the seams M2+ routes mount.
+	AuthMiddleware *auth.Middleware
+	TenantContext  fiber.Handler
+}
+
+type indexer interface {
+	EnsureIndexes(ctx context.Context) error
+}
+
+// New wires the application and creates MongoDB indexes (idempotent).
+func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Logger, opts Options) (*App, error) {
+	mdb := db.DB()
+
+	auditRepo := audit.NewRepository(mdb)
+	userRepo := user.NewRepository(mdb)
+	membershipRepo := membership.NewRepository(mdb)
+	invitationRepo := invitation.NewRepository(mdb)
+	sessionRepo := auth.NewSessionRepository(mdb)
+	otpRepo := auth.NewOTPRepository(mdb)
+
+	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo} {
+		if err := r.EnsureIndexes(ictx); err != nil {
+			return nil, err
+		}
+	}
+
+	params := password.DefaultParams
+	if opts.PasswordParams != nil {
+		params = *opts.PasswordParams
+	}
+	hasher, err := password.NewHasher(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("app: password hasher: %w", err)
+	}
+
+	sender := opts.Sender
+	if sender == nil {
+		if cfg.App.IsTest() {
+			sender = mailer.NewMemory()
+		} else {
+			sender = mailer.NewSMTP(cfg.SMTP)
+		}
+	}
+	emailer := notification.NewEmailer(sender, cfg.App.WebOrigin)
+
+	auditSvc := audit.NewService(auditRepo, log)
+	userSvc := user.NewService(userRepo, auditSvc)
+	shopSvc := shop.NewService(shop.NewRepository(mdb))
+	membershipSvc := membership.NewService(membershipRepo, shopSvc)
+	invitationSvc := invitation.NewService(invitation.Deps{
+		Store: invitationRepo, Users: userSvc, Memberships: membershipSvc, Shops: shopSvc,
+		Mailer: emailer, Hasher: hasher, Audit: auditSvc, Logger: log,
+	})
+
+	authCfg := auth.DefaultConfig(cfg.Auth.JWTAccessSecret, cfg.Auth.JWTAccessSecretPrevious, cfg.Auth.OTPHMACSecret)
+	if opts.AuthConfig != nil {
+		opts.AuthConfig(&authCfg)
+	}
+	authSvc := auth.NewService(auth.Deps{
+		Config: authCfg, Limits: auth.DefaultLimits(),
+		Sessions: sessionRepo, OTPs: otpRepo, Users: userSvc, Invitations: invitationSvc,
+		Hasher: hasher, Mailer: emailer, Audit: auditSvc, Logger: log,
+	})
+	authMW := auth.NewMiddleware(authSvc)
+	authn := authMW.Authenticate
+
+	validator := httpx.NewValidator()
+	httpApp := server.New(server.Deps{
+		Config: cfg,
+		Logger: log,
+		Health: health.NewHandler(health.NewService(db, opts.Version, opts.Started), log),
+		Modules: []server.Module{
+			auth.NewHandler(authSvc, validator, authn, auth.HandlerConfig{
+				CookiePath: server.APIPrefix + "/auth", CookieSecure: cfg.Auth.CookieSecure,
+			}),
+			user.NewHandler(userSvc, validator, authn),
+			membership.NewHandler(membershipSvc, authn),
+		},
+	})
+
+	return &App{
+		HTTP:  httpApp,
+		Users: userSvc, Memberships: membershipSvc, Invitations: invitationSvc, Auth: authSvc,
+		Shops: shopSvc, Audit: auditSvc, Sender: sender,
+		AuthMiddleware: authMW,
+		TenantContext:  membership.TenantContext(membershipSvc), //nolint:contextcheck // builds a middleware; each request supplies its own context
+	}, nil
+}
