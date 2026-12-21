@@ -71,10 +71,23 @@ MONGO_DB_NAME=avenza
 CORS_ALLOWED_ORIGINS=https://avenza-app.netlify.app
 API_DOCS_ENABLED=false
 LOG_LEVEL=info
-# from the auth phase: JWT_ACCESS_SECRET, OTP_HMAC_SECRET, email provider credentials, Cloudinary keys
+APP_WEB_ORIGIN=https://avenza-app.netlify.app
+HTTP_TRUST_PROXY=true
+JWT_ACCESS_SECRET=<openssl rand -base64 48>
+OTP_HMAC_SECRET=<openssl rand -base64 48, different value>
+SMTP_HOST=<email provider SMTP host>
+SMTP_PORT=587
+SMTP_TLS=starttls
+SMTP_USERNAME=<provider username>
+SMTP_PASSWORD=<provider password or API key>
+EMAIL_FROM=<verified sender address>
+EMAIL_FROM_NAME=AVENZA
+# later phases: Cloudinary keys
 ```
 
-The live service was created in the Render dashboard. [`render.yaml`](../render.yaml) (a Render Blueprint) records the same settings, so the service can be recreated from it. Render's default port is 10000, so the Blueprint sets `HTTP_PORT=10000`. `MONGO_URI` is marked `sync: false`: Render asks for it when the Blueprint is created, and it is never stored in the repo.
+**M1 deploy note.** The API refuses to start in production without the two auth secrets, an SMTP host, `EMAIL_FROM` and an https `APP_WEB_ORIGIN`. The browser reaches the API through the Netlify `/api/*` rewrite, so set `HTTP_TRUST_PROXY=true` and confirm after the first deploy that the client IP in request logs is the real client and not a proxy address; per-IP rate limits depend on it (see the known risks in [DEVELOPMENT_ROADMAP](DEVELOPMENT_ROADMAP.md)). Create the first super admin by running `go run ./cmd/admin create-super-admin` from a trusted machine with the production `MONGO_URI` in the environment (never committed).
+
+The live service was created in the Render dashboard. [`render.yaml`](../render.yaml) (a Render Blueprint) records the same settings, so the service can be recreated from it. Render's default port is 10000, so the Blueprint sets `HTTP_PORT=10000`. `MONGO_URI` and the other secrets (auth keys and SMTP credentials) are marked `sync: false`: Render asks for them when the Blueprint is created, and they are never stored in the repo.
 
 **Version reported by the API.** `GET /api/v1/health` and the startup log show the deployed commit (for example `"version":"22f1003"`). The API reads it from `RENDER_GIT_COMMIT`, which Render sets at runtime, and shortens it to 7 characters. A version injected at build time (`-ldflags "-X main.version=..."`) takes precedence, and local runs report `dev`. To see which commit is live, open `/api/v1/health`.
 

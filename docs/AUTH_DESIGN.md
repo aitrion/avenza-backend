@@ -98,7 +98,7 @@ Invitations are created by the shop onboarding and employee features (M2) throug
 - `GET /auth/invitations/{token}` previews it: `{email, shopName, role, userExists, name?}`. `userExists` is true only for a **verified** account. Request logs record the route pattern, never the token.
 - `POST /auth/invitations/accept {token, name?, phone?, password?}`:
   - No verified account for the email: `name` and `password` are required. The account is created (or an unverified one is taken over, replacing its password) as `active` with the email verified, since the link proves ownership.
-  - Verified account: the membership is added. The token alone signs the user in, like a single-use magic link.
+  - Verified account: the caller must prove ownership. Either send the existing account's `password` (checked with the same per-IP limit and 10-failure lockout as login; a wrong one gives `401 invalid_credentials`), or call with a valid `Authorization: Bearer` token of that same account. **The token alone never signs anyone in.** Then the membership is added.
   - The optional phone (from the body, or from the invitation) is set when the account has none.
   - The membership is created or reactivated with the invited role, and `invitation.accepted` is audited.
   - The token is consumed atomically before the account changes; if a later step fails, the consumption is undone so the link still works.
@@ -120,7 +120,7 @@ In memory, single instance. `429 rate_limited` with `Retry-After` (seconds).
 | register | 10 / hour | — |
 | OTP send (register, resend, forgot) | 20 / hour | 5 / hour (database), 60 s cooldown |
 | OTP verify (verify-email, reset-password) | 30 / 15 min | 5 attempts per code |
-| invitation preview and accept | 30 / 15 min | — |
+| invitation preview and accept | 30 / 15 min | existing-account password: login's limits and lockout |
 | refresh | 60 / min | — |
 | change-password | — | 10 / 15 min per user |
 
@@ -144,14 +144,14 @@ Membership  = { shopId, shopName, role: "owner"|"employee", permissions: string[
 | `POST /auth/verify-email` | — | `{email, code}` | 200 `AuthSession` + cookie | `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `account_disabled` |
 | `POST /auth/resend-otp` | — | `{email, purpose}` | 202 `{data:{otpSent:true}}` | `otp_resend_cooldown` (429), `rate_limited` |
 | `POST /auth/login` | — | `{identifier, password}` | 200 `AuthSession` + cookie | `invalid_credentials` (401), `email_not_verified` (403), `account_disabled` (403), `rate_limited` |
-| `POST /auth/refresh` | cookie + `X-Requested-With: avenza-web`, or body `{refreshToken}` | — | 200 `AuthSession` (rotated) | `unauthorized` |
+| `POST /auth/refresh` | cookie + `X-Requested-With: avenza-web` (no body or Content-Type needed), or body `{refreshToken}` | — | 200 `AuthSession` (rotated) | `unauthorized` |
 | `POST /auth/logout` | cookie or body | — | 204, clears cookie | — |
 | `POST /auth/logout-all` | Bearer | — | 204, clears cookie | — |
 | `POST /auth/forgot-password` | — | `{email}` | 202 | `rate_limited` |
 | `POST /auth/reset-password` | — | `{email, code, newPassword}` | 204 | `otp_invalid`, `otp_expired`, `otp_attempts_exceeded` |
 | `POST /auth/change-password` | Bearer | `{currentPassword, newPassword}` | 204 | `invalid_credentials` (400) |
 | `GET /auth/invitations/{token}` | — | — | 200 `{email, shopName, role, userExists, name?}` | `not_found`, `invitation_expired` (400) |
-| `POST /auth/invitations/accept` | — | `{token, name?, phone?, password?}` | 200 `AuthSession` + cookie | `not_found`, `invitation_expired`, `validation_failed`, `phone_taken`, `account_disabled` |
+| `POST /auth/invitations/accept` | — (optional Bearer) | `{token, name?, phone?, password?}`: new account needs `name` + `password`; existing account needs its `password` or a Bearer token of that account | 200 `AuthSession` + cookie | `not_found`, `invitation_expired`, `validation_failed`, `invalid_credentials` (401), `phone_taken`, `account_disabled`, `rate_limited` |
 | `GET /me` | Bearer | — | 200 `User` | — |
 | `PATCH /me` | Bearer | `{name?, phone?}` (`phone: ""` removes it) | 200 `User` | `phone_taken` (409) |
 | `GET /me/memberships` | Bearer | — | 200 `Membership[]` | — |

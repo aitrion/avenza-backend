@@ -52,15 +52,18 @@ Each milestone is one feature branch per repository, merged into `dev` through a
 
 ## Phase 3 (M1): authentication, OTP and role permissions
 
-- [ ] Customer registration (name, email, phone, password) with a 6-digit email OTP over SMTP
-- [ ] One login page for everyone: email **or** phone plus password
-- [ ] JWT access tokens (15 min), rotating refresh tokens with reuse detection, logout, logout everywhere
-- [ ] Forgot, reset and change password
-- [ ] Super Admin created by `cmd/admin create-super-admin`, never by sign-up
-- [ ] Invitations for shop owners and employees (email link, 7-day expiry, single use)
-- [ ] Shop roles `owner` and `employee` with permission strings and per-membership overrides, enforced in middleware
-- [ ] Tenant middleware that also enforces shop status and validity dates
-- [ ] In-memory rate limits; audit log for sensitive actions; Mailpit for local email
+Backend implemented on `feature/v1-auth` (not merged yet). The web auth pages are built separately against the same contract.
+
+- [x] Customer registration (name, email, phone, password) with a 6-digit email OTP over SMTP
+- [x] One login page for everyone: email **or** phone plus password
+- [x] JWT access tokens (15 min), rotating refresh tokens with reuse detection, logout, logout everywhere
+- [x] Forgot, reset and change password
+- [x] Super Admin created by `cmd/admin create-super-admin`, never by sign-up
+- [x] Invitations for shop owners and employees (email link, 7-day expiry, single use): preview and accept endpoints; creation is a service function that the M2 platform-admin and staff endpoints call
+- [x] Shop roles `owner` and `employee` with permission strings and per-membership overrides, enforced in middleware
+- [x] Tenant middleware that also enforces shop status and validity dates (tested with a fake shop source until M2 adds the shop module)
+- [x] In-memory rate limits; audit log for sensitive actions; Mailpit for local email
+- [x] `api/openapi.yaml` covers every M1 endpoint; an integration test fails if routes and spec drift apart
 
 Design: [AUTH_DESIGN.md](AUTH_DESIGN.md) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md).
 

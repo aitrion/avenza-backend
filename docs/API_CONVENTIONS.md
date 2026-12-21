@@ -146,7 +146,7 @@ Domain codes are added by modules and documented in the spec. In use: `invalid_c
 - `Authorization: Bearer <access token>` on every protected request.
 - Access tokens are short-lived JWTs. Refresh tokens rotate on every refresh. Web clients keep the refresh token in an httpOnly cookie; mobile clients store it in secure storage. See [AUTH_DESIGN.md](AUTH_DESIGN.md).
 - Shop permissions are **not** in the token. They are resolved for each request from `memberships`, so a role change or deactivation takes effect immediately.
-- The OpenAPI spec marks each endpoint's security requirement and required permission (`x-permission: bill.create`).
+- The OpenAPI spec marks each endpoint's security requirement, who may call it (`x-auth: public | optional | user | super_admin`) and the shop permission it needs (`x-permission: bill.create`, or `null` when the route is not shop-scoped). `api/api_test.go` rejects operations without them, and the integration test `TestOpenAPIMatchesRoutes` fails when a mounted route is missing from the spec or the spec lists a route that is not mounted.
 
 ## Idempotency
 

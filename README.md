@@ -2,7 +2,7 @@
 
 The Go API for **AVENZA**: a multi-shop retail platform combining POS billing, inventory and a local pickup marketplace. One modular-monolith API serves the Next.js web app (customer, business, platform admin) and the Flutter mobile apps.
 
-> **Status:** engineering foundation only. Business modules (auth, shops, catalogue, inventory, billing, orders) are planned. See [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
+> **Status:** V1 Milestone 1 (auth and identity) is implemented: registration with email OTP, login by email or phone, rotating refresh sessions, password reset and change, profile, memberships with effective permissions, and invitation preview and accept. Shops, catalogue, inventory, billing and orders follow in M2 to M6. See [docs/V1_PLAN.md](docs/V1_PLAN.md) and [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Tech stack
 
@@ -26,17 +26,28 @@ The Go API for **AVENZA**: a multi-shop retail platform combining POS billing, i
 | [API_CONVENTIONS](docs/API_CONVENTIONS.md) | Versioning, URLs, envelopes, error codes, pagination, idempotency |
 | [AUTH_DESIGN](docs/AUTH_DESIGN.md) | Tokens, refresh rotation, OTP, passwords, rate limits, auth API contract |
 | [ROLE_PERMISSION_MATRIX](docs/ROLE_PERMISSION_MATRIX.md) | Roles, permissions, tenant rules |
-| [DEVELOPMENT_ROADMAP](docs/DEVELOPMENT_ROADMAP.md) | Phases, status, dependencies, open decisions |
+| [V1_PLAN](docs/V1_PLAN.md) | V1 scope, decisions and milestone plan |
+| [DEVELOPMENT_ROADMAP](docs/DEVELOPMENT_ROADMAP.md) | Phases, milestones M1 to M6, status, open decisions, known risks |
 | [HOSTING_AND_DEPLOYMENT](docs/HOSTING_AND_DEPLOYMENT.md) | ₹0 hosting plan (Netlify, Render, Atlas M0, Cloudinary), URLs, free-tier risks, deploy checklist |
 
 ## Project layout
 
 ```
 cmd/api/                 entrypoint and graceful shutdown
+cmd/admin/               operator CLI (create-super-admin)
 api/openapi.yaml         API contract (embedded and served in non-production)
-internal/platform/       config, database, logger, httpx (errors/responses/validation), middleware
+internal/app/            composition root: builds repositories, services, middleware and handlers
+internal/platform/       config, database, logger, httpx, middleware, reqctx, authctx,
+                         validation, password (argon2id), ratelimit, mailer (SMTP)
 internal/server/         Fiber app assembly and route mounting
 internal/health/         health endpoints
+internal/auth/           register, OTP, login, sessions, password reset/change, invitation accept
+internal/user/           user accounts and /me
+internal/membership/     memberships, permissions, TenantContext and RequirePermission
+internal/invitation/     invitations (create is service-level until M2 adds the staff API)
+internal/shop/           minimal shop read model used by memberships (M2 owns the shop module)
+internal/audit/          audit log writes
+internal/notification/   transactional email templates
 tests/integration/       tests against real MongoDB (build tag: integration)
 docs/                    product and engineering docs
 ```
@@ -46,7 +57,7 @@ docs/                    product and engineering docs
 ### Prerequisites
 
 - Go 1.27+
-- Docker (for local MongoDB and image builds)
+- Docker (for local MongoDB, Mailpit and image builds)
 - golangci-lint v2 (`brew install golangci-lint`)
 
 ### 1. Configure
@@ -55,19 +66,19 @@ docs/                    product and engineering docs
 cp .env.example .env
 ```
 
-The defaults point at local Docker MongoDB. To use Atlas, set `MONGO_URI` to your `mongodb+srv://` URI. Always use a dedicated database name such as `avenza_dev`.
+Fill in `JWT_ACCESS_SECRET` and `OTP_HMAC_SECRET` (two different values, each from `openssl rand -base64 48`). The other defaults point at local Docker MongoDB and Mailpit. To use Atlas, set `MONGO_URI` to your `mongodb+srv://` URI. Always use a dedicated database name such as `avenza_dev`.
 
 ### 2. Run
 
 ```bash
-make docker-up      # start MongoDB (single-node replica set) on localhost:27017
+make docker-up      # start MongoDB (single-node replica set) on localhost:27017 and Mailpit
 make run            # start the API on http://localhost:8080
 ```
 
 Or run everything in containers:
 
 ```bash
-make docker-up-all  # MongoDB + API image (uses local MongoDB, not the .env URI)
+make docker-up-all  # MongoDB + Mailpit + API image (uses local MongoDB and Mailpit, not the .env URI)
 make docker-down
 ```
 
@@ -80,6 +91,35 @@ curl -s localhost:8080/api/v1/health
 
 API docs: <http://localhost:8080/api/v1/docs>
 
+### 4. Emails in development (Mailpit)
+
+Every email the API sends locally (verification and reset codes, invitations) lands in Mailpit: <http://localhost:8025>. Nothing leaves your machine.
+
+### 5. Create the platform super admin
+
+Super admins are never created over HTTP. Use the operator CLI, which reads `MONGO_URI` and `MONGO_DB_NAME` from the environment or `.env`:
+
+```bash
+make create-super-admin EMAIL=admin@example.com NAME="Platform Admin"
+# prompts twice for the password (no echo); or set ADMIN_PASSWORD for scripted use
+```
+
+Running it again for the same email is a no-op. It refuses to promote an existing non-admin account.
+
+### 6. Try the auth flow
+
+```bash
+# register (202); the 6-digit code appears in Mailpit
+curl -s -X POST localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' -H 'X-Client: mobile' \
+  -d '{"name":"Asha","email":"asha@example.com","password":"a-long-passphrase"}'
+# verify and get a session (mobile clients receive refreshToken in the body)
+curl -s -X POST localhost:8080/api/v1/auth/verify-email -H 'Content-Type: application/json' -H 'X-Client: mobile' \
+  -d '{"email":"asha@example.com","code":"123456"}'
+curl -s localhost:8080/api/v1/me -H "Authorization: Bearer <accessToken>"
+```
+
+Web clients send `X-Client: web` and receive the refresh token in the `avenza_rt` HttpOnly cookie instead. Refreshing with the cookie also requires `X-Requested-With: avenza-web`. See [AUTH_DESIGN](docs/AUTH_DESIGN.md).
+
 ## Endpoints
 
 | Method | Path | Description |
@@ -88,6 +128,21 @@ API docs: <http://localhost:8080/api/v1/docs>
 | GET | `/api/v1/health/live` | Liveness: process is up (no dependency checks) |
 | GET | `/api/v1/docs` | Swagger UI (when `API_DOCS_ENABLED=true`) |
 | GET | `/api/v1/docs/openapi.yaml` | Raw OpenAPI spec |
+| POST | `/api/v1/auth/register` | Create a pending account and email a verification code (202) |
+| POST | `/api/v1/auth/verify-email` | Verify the code; activates the account and starts a session |
+| POST | `/api/v1/auth/resend-otp` | Resend a verification or reset code (202) |
+| POST | `/api/v1/auth/login` | Sign in with email or phone and password |
+| POST | `/api/v1/auth/refresh` | Rotate the refresh token (cookie or body) and issue a new access token |
+| POST | `/api/v1/auth/logout` | Revoke the current session |
+| POST | `/api/v1/auth/logout-all` | Revoke every session of the user (Bearer) |
+| POST | `/api/v1/auth/forgot-password` | Email a reset code (202) |
+| POST | `/api/v1/auth/reset-password` | Reset the password with the code; revokes all sessions |
+| POST | `/api/v1/auth/change-password` | Change the password (Bearer); revokes other sessions |
+| GET | `/api/v1/auth/invitations/{token}` | Preview an invitation |
+| POST | `/api/v1/auth/invitations/accept` | Accept an invitation (an existing account needs its password or its own Bearer token) |
+| GET | `/api/v1/me` | Current user (Bearer) |
+| PATCH | `/api/v1/me` | Update name or phone (Bearer) |
+| GET | `/api/v1/me/memberships` | Shops the user belongs to, with role, effective permissions and shop validity (Bearer) |
 
 ## Commands
 
@@ -97,6 +152,8 @@ API docs: <http://localhost:8080/api/v1/docs>
 | `make build` | Build `bin/avenza-api` |
 | `make test` | Unit tests with the race detector |
 | `make test-integration` | Start Docker MongoDB and run integration tests |
+| `make create-super-admin EMAIL=... NAME=...` | Create the platform super admin |
+| `make docker-up` / `make docker-down` | Start / stop local MongoDB and Mailpit |
 | `make cover` | Unit tests with coverage summary |
 | `make lint` | golangci-lint |
 | `make fmt` / `make vet` | Format / vet |
@@ -124,8 +181,19 @@ Real environment variables override `.env`. Invalid configuration stops startup 
 | `MONGO_CONNECT_TIMEOUT` | `10s` | Startup connect and server-selection timeout |
 | `MONGO_PING_TIMEOUT` | `2s` | Health-check ping timeout |
 | `API_DOCS_ENABLED` | `true` (`false` in production) | Serve Swagger UI and the spec |
-
-Auth-phase variables (`JWT_ACCESS_SECRET`, `OTP_HMAC_SECRET`, SMTP settings) are listed in `.env.example` but are not read yet.
+| `APP_WEB_ORIGIN` | `http://localhost:3000` | Public web app origin used in email links (`/invite/{token}`); must be https in production |
+| `HTTP_TRUST_PROXY` | `false` | Take the client IP from `X-Forwarded-For` (set `true` on Render) |
+| `HTTP_TRUSTED_PROXIES` | empty | Optional comma-separated proxy IPs/CIDRs to trust |
+| `JWT_ACCESS_SECRET` | **required** (outside test) | HS256 signing key, at least 32 bytes. Secret. |
+| `JWT_ACCESS_SECRET_PREVIOUS` | empty | Previous signing key during rotation; verification only. Secret. |
+| `OTP_HMAC_SECRET` | **required** (outside test) | Key for hashing OTP codes, at least 32 bytes, different from the JWT key. Secret. |
+| `SMTP_HOST` | `localhost` (dev); **required** elsewhere | SMTP server |
+| `SMTP_PORT` | `1025` (dev) / `587` | SMTP port |
+| `SMTP_TLS` | `none` (dev) / `starttls` | `none`, `starttls` or `tls`; `none` is rejected in production |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | SMTP credentials; set both or neither. Secret. |
+| `SMTP_TIMEOUT` | `15s` | Per-message send timeout |
+| `EMAIL_FROM` | `no-reply@avenza.local` (dev); **required** elsewhere | Sender address |
+| `EMAIL_FROM_NAME` | `AVENZA` | Sender display name |
 
 ## Conventions
 
