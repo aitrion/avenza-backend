@@ -120,7 +120,7 @@ Error (the single shape for every error):
 | `internal_error` | 500 |
 | `service_unavailable` | 503 |
 
-Domain codes are added by modules and documented in the spec, for example: `email_taken`, `invalid_credentials`, `email_not_verified`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `token_expired`, `shop_suspended`, `sku_taken`, `barcode_taken`, `insufficient_stock`, `invalid_state_transition`, `idempotency_key_reused`.
+Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`. Planned: `sku_taken`, `barcode_taken`, `insufficient_stock`, `invalid_state_transition`, `idempotency_key_reused`.
 
 ## Data types
 
@@ -175,4 +175,4 @@ Domain codes are added by modules and documented in the spec, for example: `emai
 
 - Only origins listed in `CORS_ALLOWED_ORIGINS` are allowed. A wildcard is rejected at startup.
 - Credentials are allowed (needed for the refresh cookie).
-- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`. Exposed: `X-Request-ID`.
+- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`, `X-Client`, `X-Requested-With`. Exposed: `X-Request-ID`, `Retry-After`.
