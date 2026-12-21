@@ -244,6 +244,12 @@ func (s *Service) GetProduct(ctx context.Context, c Caller, id bson.ObjectID) (P
 	return s.renderOne(ctx, c, p)
 }
 
+// ProductsByIDs loads several products of the shop (any status), keyed by
+// ID, for bills and orders. Products not in the shop are missing.
+func (s *Service) ProductsByIDs(ctx context.Context, shopID bson.ObjectID, ids []bson.ObjectID) (map[bson.ObjectID]Product, error) {
+	return s.products.FindByIDs(ctx, shopID, ids)
+}
+
 // maxCodeLen bounds a lookup code.
 const maxCodeLen = 64
 

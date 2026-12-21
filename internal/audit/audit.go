@@ -60,6 +60,14 @@ const (
 	ActionInventoryAdjusted   = "inventory.adjusted"
 )
 
+// Actions recorded from M4 (bills and khata).
+const (
+	ActionBillCancelled        = "bill.cancelled"
+	ActionKhataDebitRecorded   = "khata.debit_recorded"
+	ActionKhataPaymentRecorded = "khata.payment_recorded"
+	ActionKhataEntryReversed   = "khata.entry_reversed"
+)
+
 // Actor is who performed the action.
 type Actor struct {
 	UserID         bson.ObjectID `bson:"userId"`
