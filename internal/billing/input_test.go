@@ -2,6 +2,7 @@ package billing
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,5 +117,34 @@ func TestRequestHash(t *testing.T) {
 	c.Items[0].FreeQuantity = 0 // omitted and zero are the same request
 	if RequestHash(a) != RequestHash(c) {
 		t.Error("explicit zero free quantity changed the hash")
+	}
+}
+
+func TestPaymentStatuses(t *testing.T) {
+	cases := []struct {
+		raw     string
+		want    []string
+		wantErr bool
+	}{
+		{raw: "", want: nil},
+		{raw: "  ", want: nil},
+		{raw: "paid", want: []string{"paid"}},
+		{raw: "pending,partial", want: []string{"pending", "partial"}},
+		{raw: " pending , partial ,pending", want: []string{"pending", "partial"}},
+		{raw: "pending,open", wantErr: true},
+		{raw: "pending,", wantErr: true},
+		{raw: "PAID", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			verr := &validation.Error{}
+			got := paymentStatuses(verr, tc.raw)
+			if (verr.OrNil() != nil) != tc.wantErr {
+				t.Fatalf("error = %v, wantErr %v", verr.OrNil(), tc.wantErr)
+			}
+			if !tc.wantErr && !slices.Equal(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

@@ -154,6 +154,10 @@ func TestBillCreateStockInvoiceAndIdempotency(t *testing.T) {
 	if getMap(b, "seller", "gstin") != "27AAPFU0939F1ZV" || getMap(b, "seller", "address", "pinCode") != "411001" {
 		t.Errorf("seller: %v", b["seller"])
 	}
+	// Cash only: no UPI or bank details in the snapshot.
+	if getMap(b, "seller", "payment", "upiId") != nil || getMap(b, "seller", "payment", "bank") != nil {
+		t.Errorf("seller payment (cash only): %v", getMap(b, "seller", "payment"))
+	}
 	// Stock: quantity + free quantity, one sale movement pointing at the bill.
 	if got := available(e.getProduct(shopID, owner, biscuit)); got != 7 {
 		t.Errorf("stock after bill = %v, want 7", got)
@@ -194,9 +198,27 @@ func TestBillCreateStockInvoiceAndIdempotency(t *testing.T) {
 	if n := e.countDocs("bills", bson.D{}); n != 1 {
 		t.Errorf("bills = %d", n)
 	}
-	// Preview fails the same way.
-	if r := e.preview(shopID, owner, billBody(15000, item(tea, 3))); r.status != 409 || r.errorCode() != "insufficient_stock" {
-		t.Errorf("preview insufficient: %d %s", r.status, r.raw)
+	// Preview still calculates when stock is short (Create checks stock).
+	if r := e.preview(shopID, owner, billBody(15000, item(tea, 3))); r.status != 200 || grand(r.data()) != 15000 {
+		t.Errorf("preview with short stock: %d %s", r.status, r.raw)
+	}
+	// The POS previews before the amount paid is known: a due needs no
+	// customer, an overpayment is clamped, and payment may be left out.
+	if r := e.preview(shopID, owner, billBody(0, item(tea, 1))); r.status != 200 || due(r.data()) != 5000 || payStatus(r.data()) != "pending" {
+		t.Errorf("preview due without customer: %d %s", r.status, r.raw)
+	}
+	if r := e.preview(shopID, owner, billBody(99999, item(tea, 1))); r.status != 200 || paid(r.data()) != 5000 || due(r.data()) != 0 {
+		t.Errorf("preview overpaid: %d %s", r.status, r.raw)
+	}
+	if r := e.preview(shopID, owner, map[string]any{"items": []any{item(tea, 1)}}); r.status != 200 || getMap(r.data(), "payment", "method") != "cash" || paid(r.data()) != 0 {
+		t.Errorf("preview without payment: %d %s", r.status, r.raw)
+	}
+	if r := e.preview(shopID, owner, billBody(0, item(bson.NewObjectID().Hex(), 1))); r.status != 404 {
+		t.Errorf("preview unknown product: %d %s", r.status, r.raw)
+	}
+	// Create keeps the rules: a due needs a customer.
+	if r := e.bill(shopID, owner, randomHex(16), billBody(0, item(tea, 1))); r.status != 400 || r.errorCode() != "customer_required_for_due" {
+		t.Errorf("create due without customer: %d %s", r.status, r.raw)
 	}
 	b2 := e.mustBill(shopID, owner, billBody(5000, item(tea, 1)))
 	if b2["invoiceNumber"] != "INV/"+fy+"/00002" {
@@ -471,6 +493,16 @@ func TestBillDuesAndKhata(t *testing.T) {
 	}
 	if l := e.do(http.MethodGet, path("/shops/%s/customers/%s/bills", shopID, cid), nil, bearer(owner)).list(); len(l) != 3 {
 		t.Errorf("customer bills: %d", len(l))
+	}
+	// Unpaid bills only (the khata "pay against a bill" picker).
+	if l := e.do(http.MethodGet, path("/shops/%s/customers/%s/bills?paymentStatus=pending,partial&status=completed", shopID, cid), nil, bearer(owner)).list(); len(l) != 2 {
+		t.Errorf("customer unpaid bills: %d", len(l))
+	}
+	if l := e.do(http.MethodGet, path("/shops/%s/bills?paymentStatus=pending,%%20partial,pending", shopID), nil, bearer(owner)).list(); len(l) != 2 {
+		t.Errorf("unpaid bills: %d", len(l))
+	}
+	if r := e.do(http.MethodGet, path("/shops/%s/customers/%s/bills?paymentStatus=pending,open", shopID, cid), nil, bearer(owner)); r.status != 400 || !hasAll(r.fieldErrors(), "paymentStatus") {
+		t.Errorf("bad paymentStatus: %d %s", r.status, r.raw)
 	}
 }
 
@@ -809,5 +841,38 @@ func TestBillingCrossShop(t *testing.T) {
 	// B's bill is untouched.
 	if g := e.getBill(shopB, ownerB, bB["id"].(string)); g["status"] != "completed" || paid(g) != 100 {
 		t.Errorf("B's bill changed: %v", g["payment"])
+	}
+}
+
+func TestBillSellerPaymentSnapshot(t *testing.T) {
+	e := newEnv(t)
+	admin := e.superAdmin()
+	shopID, owner, biscuit, _ := billShop(e, admin, "Sharma Kirana", "owner@example.com")
+
+	r := e.do(http.MethodPatch, path("/shops/%s/settings/payment", shopID), map[string]any{
+		"acceptUpi": true, "upiId": "sharma.kirana@okaxis", "upiName": "Sharma Kirana",
+		"acceptBankTransfer": true,
+		"bank":               map[string]any{"accountName": "Sharma Kirana", "accountNumber": "123456789012", "ifsc": "sbin0001234", "bankName": "State Bank of India"},
+	}, bearer(owner))
+	if r.status != 200 {
+		t.Fatalf("payment settings: %d %s", r.status, r.raw)
+	}
+	b := e.mustBill(shopID, owner, billBody(11800, item(biscuit, 1)))
+	if getMap(b, "seller", "payment", "upiId") != "sharma.kirana@okaxis" || getMap(b, "seller", "payment", "upiName") != "Sharma Kirana" ||
+		getMap(b, "seller", "payment", "bank", "ifsc") != "SBIN0001234" || getMap(b, "seller", "payment", "bank", "accountNumber") != "123456789012" {
+		t.Errorf("seller payment: %v", getMap(b, "seller", "payment"))
+	}
+
+	// UPI switched off: later bills carry only the bank account; the
+	// earlier bill keeps its snapshot.
+	if r := e.do(http.MethodPatch, path("/shops/%s/settings/payment", shopID), map[string]any{"acceptUpi": false}, bearer(owner)); r.status != 200 {
+		t.Fatalf("disable upi: %d %s", r.status, r.raw)
+	}
+	b2 := e.mustBill(shopID, owner, billBody(11800, item(biscuit, 1)))
+	if getMap(b2, "seller", "payment", "upiId") != nil || getMap(b2, "seller", "payment", "hasQrImage") != false || getMap(b2, "seller", "payment", "bank", "ifsc") != "SBIN0001234" {
+		t.Errorf("seller payment after UPI off: %v", getMap(b2, "seller", "payment"))
+	}
+	if old := e.getBill(shopID, owner, b["id"].(string)); getMap(old, "seller", "payment", "upiId") != "sharma.kirana@okaxis" {
+		t.Errorf("old snapshot changed: %v", getMap(old, "seller", "payment"))
 	}
 }

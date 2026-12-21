@@ -168,7 +168,9 @@ func (h *Handler) customerBills(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	bills, total, err := h.svc.ListForCustomer(c.Context(), caller(c), id, page.Skip(), int64(page.PageSize))
+	bills, total, err := h.svc.ListForCustomer(c.Context(), caller(c), id, CustomerBillsQuery{
+		Status: c.Query("status"), PaymentStatus: c.Query("paymentStatus"), Skip: page.Skip(), Limit: int64(page.PageSize),
+	})
 	if err != nil {
 		return MapError(err)
 	}

@@ -2151,12 +2151,17 @@ paths:
       tags: [Bills]
       operationId: listShopCustomerBills
       summary: A customer's bills
-      description: Newest first. Without `bill.view_all` only bills the caller created are listed.
+      description: |
+        Newest first. Without `bill.view_all` only bills the caller created are listed. For the
+        khata "pay against a bill" picker ask for open bills only:
+        `?status=completed&paymentStatus=pending,partial`.
       x-auth: user
       x-permission: customer.view
       security:
         - bearerAuth: []
       parameters:
+        - { name: status, in: query, schema: { type: string, enum: [completed, cancelled] } }
+        - $ref: "#/components/parameters/BillPaymentStatus"
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
       responses:
@@ -2185,10 +2190,21 @@ paths:
       operationId: previewBill
       summary: Calculate a bill without saving it
       description: |
-        The same body, rules and calculation as `POST /bills`, including permission checks,
-        `customer_required_for_due`, `product_inactive` and `insufficient_stock` against current
-        stock, but nothing is saved and stock is not changed. The result is a `Bill` with
-        `id: null` and `invoiceNumber: null`. No `Idempotency-Key` is needed.
+        The same body and calculation as `POST /bills`, but nothing is saved and stock is not
+        changed. The result is a `Bill` with `id: null` and `invoiceNumber: null`. No
+        `Idempotency-Key` is needed.
+
+        The POS calls this on every cart change, before the amount paid is known, so the preview
+        is lenient where create is strict:
+        - `payment` is optional (default `{method: "cash", paidPaise: 0}`); `paidPaise` may be any
+          value from 0 up, and one above the grand total is clamped to it in the returned `payment`.
+        - A due needs no customer: `customer_required_for_due` is never returned.
+        - Stock is not checked: `insufficient_stock` is never returned (create checks it).
+
+        Still enforced as on create: item and field validation, unknown (`404 not_found`, details
+        `{productId}`) and inactive products (`409 product_inactive`), a discount or price override
+        without `bill.discount` and a back-dated bill without `bill.view_all` (`403`), and an
+        unknown `customer.shopCustomerId` (`404`).
       x-auth: user
       x-permission: bill.create
       security:
@@ -2233,7 +2249,7 @@ paths:
         - { name: from, in: query, schema: { type: string, format: date } }
         - { name: to, in: query, schema: { type: string, format: date } }
         - { name: status, in: query, schema: { type: string, enum: [completed, cancelled] } }
-        - { name: paymentStatus, in: query, schema: { type: string, enum: [paid, partial, pending] } }
+        - $ref: "#/components/parameters/BillPaymentStatus"
         - { name: paymentMethod, in: query, schema: { type: string, enum: [cash, upi, card, other] } }
         - name: createdBy
           in: query
@@ -2679,6 +2695,13 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    BillPaymentStatus:
+      name: paymentStatus
+      in: query
+      description: |
+        One payment status, or a comma-separated list of them (any of), e.g. `pending,partial`.
+        An unknown value is `400 validation_failed` on `paymentStatus`.
+      schema: { type: string, pattern: "^ *(paid|partial|pending)( *, *(paid|partial|pending))* *$", example: "pending,partial" }
     EntryId:
       name: entryId
       in: path
@@ -3739,9 +3762,12 @@ components:
           type: object
           required: [upiId, upiName, hasQrImage, qrImageUrl, bank]
           description: |
-            Additive (M2 addendum): how customers can pay the shop, for printing on the invoice.
-            `qrImageUrl` is the shop-scoped QR image route (`shop.view`), set when the shop had a QR
-            image at bill time.
+            Additive (M2 addendum): how customers can pay the shop, for printing on the invoice,
+            snapshotted at bill time. Only the modes the shop accepted at that moment are filled:
+            `upiId`, `upiName` and `hasQrImage` when UPI was on (otherwise null, null, false), `bank`
+            when bank transfer was on (otherwise null). Clients should prefer this over the shop's
+            current settings. `qrImageUrl` is the shop-scoped QR image route (`shop.view`), set when
+            the shop had a QR image at bill time; it serves the shop's current image.
           properties:
             upiId: { type: [string, "null"] }
             upiName: { type: [string, "null"] }
@@ -3846,6 +3872,7 @@ components:
     CreateBillRequest:
       type: object
       required: [items, payment]
+      description: "`payment` is required on create and optional on preview (see `previewBill`)."
       properties:
         customer:
           description: An existing shop customer, or a walk-in customer. Omit for an anonymous walk-in.

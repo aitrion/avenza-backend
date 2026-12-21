@@ -186,7 +186,7 @@ type ListFilter struct {
 	Search        bson.A
 	From, To      string // billDate range, inclusive
 	Status        string
-	PaymentStatus string
+	PaymentStatus []string // any of
 	PaymentMethod string
 	CreatedBy     *bson.ObjectID
 	CustomerID    *bson.ObjectID
@@ -212,8 +212,12 @@ func (f ListFilter) filter() bson.D {
 	if f.Status != "" {
 		q = append(q, bson.E{Key: "status", Value: f.Status})
 	}
-	if f.PaymentStatus != "" {
-		q = append(q, bson.E{Key: "payment.status", Value: f.PaymentStatus})
+	switch len(f.PaymentStatus) {
+	case 0:
+	case 1:
+		q = append(q, bson.E{Key: "payment.status", Value: f.PaymentStatus[0]})
+	default:
+		q = append(q, bson.E{Key: "payment.status", Value: bson.D{{Key: "$in", Value: f.PaymentStatus}}})
 	}
 	if f.PaymentMethod != "" {
 		q = append(q, bson.E{Key: "payment.method", Value: f.PaymentMethod})

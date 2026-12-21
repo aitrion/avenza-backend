@@ -25,10 +25,9 @@ type Products interface {
 	ProductsByIDs(ctx context.Context, shopID bson.ObjectID, ids []bson.ObjectID) (map[bson.ObjectID]catalog.Product, error)
 }
 
-// Stock changes and reads stock (implemented by the inventory service).
+// Stock changes stock (implemented by the inventory service).
 type Stock interface {
 	Apply(ctx context.Context, shopID bson.ObjectID, lines []inventory.Line, kind inventory.Kind, src inventory.Source, actor inventory.Actor) ([]inventory.Movement, error)
-	Levels(ctx context.Context, shopID bson.ObjectID, productIDs []bson.ObjectID) (map[bson.ObjectID]inventory.Level, error)
 }
 
 // Sequences issues invoice numbers (implemented by the counter repository).
@@ -139,15 +138,28 @@ type draft struct {
 	prefix      string
 }
 
-// Preview calculates a bill exactly as Create would, without saving it
-// or changing stock. It fails the same way Create would (including
-// insufficient_stock against current stock).
+// Preview calculates a bill as Create would, without saving it or
+// changing stock. The POS calls it on every change, before the amount
+// paid is known, so it is lenient where Create is strict: payment is
+// optional (cash, 0 paid), a paid amount above the total is clamped to
+// the total, a due needs no customer, and stock is not checked (Create
+// checks it). Items, products, prices, discount and bill-date
+// permissions are validated exactly as on Create.
 func (s *Service) Preview(ctx context.Context, c Caller, in CreateInput) (Bill, error) {
-	d, err := s.prepare(ctx, c, in)
-	if err != nil {
-		return Bill{}, err
+	pay := PaymentInput{Method: MethodCash}
+	if in.Payment != nil {
+		pay = *in.Payment
+		if pay.Method == "" {
+			pay.Method = MethodCash
+		}
 	}
-	if err := s.checkStock(ctx, c.ShopID, d.lines); err != nil {
+	if pay.PaidPaise == nil {
+		zero := int64(0)
+		pay.PaidPaise = &zero
+	}
+	in.Payment = &pay
+	d, err := s.prepare(ctx, c, in, true)
+	if err != nil {
 		return Bill{}, err
 	}
 	return d.bill, nil
@@ -170,7 +182,7 @@ func (s *Service) Create(ctx context.Context, c Caller, key string, in CreateInp
 		return Bill{}, false, err
 	}
 
-	d, err := s.prepare(ctx, c, in)
+	d, err := s.prepare(ctx, c, in, false)
 	if err != nil {
 		return Bill{}, false, err
 	}
@@ -254,8 +266,9 @@ func replay(b Bill, hash string) (Bill, bool, error) {
 	return b, true, nil
 }
 
-// prepare validates a request, loads what it needs and calculates the bill.
-func (s *Service) prepare(ctx context.Context, c Caller, in CreateInput) (draft, error) {
+// prepare validates a request, loads what it needs and calculates the
+// bill. preview relaxes the payment rules (see Preview).
+func (s *Service) prepare(ctx context.Context, c Caller, in CreateInput, preview bool) (draft, error) {
 	p, err := parse(in)
 	if err != nil {
 		return draft{}, err
@@ -319,6 +332,9 @@ func (s *Service) prepare(ctx context.Context, c Caller, in CreateInput) (draft,
 		return draft{}, err
 	}
 	grand := res.Totals.GrandTotalPaise
+	if preview && p.paid > grand {
+		p.paid = grand
+	}
 	if p.paid > grand {
 		return draft{}, validation.Field("payment.paidPaise", "lte", "The amount paid can't be more than the bill total.")
 	}
@@ -340,7 +356,7 @@ func (s *Service) prepare(ctx context.Context, c Caller, in CreateInput) (draft,
 		return draft{}, err
 	}
 	due := grand - p.paid
-	if due > 0 && cust.ShopCustomerID == nil && newCustomer == nil {
+	if !preview && due > 0 && cust.ShopCustomerID == nil && newCustomer == nil {
 		return draft{}, ErrCustomerRequiredForDue
 	}
 
@@ -411,10 +427,16 @@ func snapshotOf(cu customer.Customer, address, gstin string) Customer {
 	return snap
 }
 
+// sellerSnapshot copies the shop onto a bill. Payment details are copied
+// only for the modes the shop accepts at that moment (UPI ID, name and QR
+// when UPI is on; the bank account when bank transfer is on).
 func sellerSnapshot(sh shop.Shop) Seller {
 	pay := sh.Settings.Payment
-	sp := SellerPayment{UPIID: pay.UPIID, UPIName: pay.UPIName, HasQRImage: pay.HasQRImage}
-	if b := pay.Bank; b != nil {
+	var sp SellerPayment
+	if pay.AcceptUPI {
+		sp = SellerPayment{UPIID: pay.UPIID, UPIName: pay.UPIName, HasQRImage: pay.HasQRImage}
+	}
+	if b := pay.Bank; b != nil && pay.AcceptBankTransfer {
 		sp.Bank = &SellerBank{AccountName: b.AccountName, AccountNumber: b.AccountNumber, IFSC: b.IFSC, BankName: b.BankName, Branch: b.Branch}
 	}
 	inv := sh.Settings.Invoice
@@ -428,27 +450,6 @@ func sellerSnapshot(sh shop.Shop) Seller {
 		Invoice: SellerInvoice{FooterNote: inv.FooterNote, TermsText: inv.TermsText, ShowGSTBreakup: inv.ShowGSTBreakup},
 		Payment: sp,
 	}
-}
-
-// checkStock fails like Apply would, without changing stock.
-func (s *Service) checkStock(ctx context.Context, shopID bson.ObjectID, lines []inventory.Line) error {
-	ids := make([]bson.ObjectID, 0, len(lines))
-	for _, l := range lines {
-		ids = append(ids, l.ProductID)
-	}
-	levels, err := s.stock.Levels(ctx, shopID, ids)
-	if err != nil {
-		return err
-	}
-	for _, l := range lines {
-		lv := levels[l.ProductID]
-		if lv.Available < l.Quantity {
-			return &inventory.StockError{
-				Err: inventory.ErrInsufficientStock, ProductID: l.ProductID, Available: lv.Available, Reserved: lv.Reserved, Requested: l.Quantity,
-			}
-		}
-	}
-	return nil
 }
 
 func (s *Service) userName(ctx context.Context, id bson.ObjectID) string {
@@ -503,11 +504,7 @@ func (s *Service) filter(c Caller, q ListQuery) (ListFilter, error) {
 	default:
 		verr.Add("status", "oneof", "Must be completed or cancelled.")
 	}
-	switch q.PaymentStatus {
-	case "", PaymentPaid, PaymentPartial, PaymentPending:
-	default:
-		verr.Add("paymentStatus", "oneof", "Must be paid, partial or pending.")
-	}
+	paymentStatus := paymentStatuses(verr, q.PaymentStatus)
 	if q.PaymentMethod != "" && !ValidMethod(q.PaymentMethod) {
 		verr.Add("paymentMethod", "oneof", "Must be one of: cash, upi, card, other.")
 	}
@@ -517,7 +514,7 @@ func (s *Service) filter(c Caller, q ListQuery) (ListFilter, error) {
 		verr.Add("sort", "oneof", "Must be -createdAt or -grandTotal.")
 	}
 	f := ListFilter{
-		ShopID: c.ShopID, From: q.From, To: q.To, Status: q.Status, PaymentStatus: q.PaymentStatus,
+		ShopID: c.ShopID, From: q.From, To: q.To, Status: q.Status, PaymentStatus: paymentStatus,
 		PaymentMethod: q.PaymentMethod, CustomerID: q.CustomerID, Sort: q.Sort, Skip: q.Skip, Limit: q.Limit,
 	}
 	switch {
@@ -542,6 +539,30 @@ func (s *Service) filter(c Caller, q ListQuery) (ListFilter, error) {
 	return f, nil
 }
 
+// paymentStatuses parses a comma-separated list of payment statuses
+// ("pending,partial"); duplicates are dropped.
+func paymentStatuses(verr *validation.Error, raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range strings.Split(raw, ",") {
+		v = strings.TrimSpace(v)
+		switch v {
+		case PaymentPaid, PaymentPartial, PaymentPending:
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		default:
+			verr.Add("paymentStatus", "oneof", "Must be paid, partial or pending, or a comma-separated list of them.")
+			return nil
+		}
+	}
+	return out
+}
+
 // List returns one page of bill summaries, the total and the summary of
 // every completed bill that matches.
 func (s *Service) List(ctx context.Context, c Caller, q ListQuery) ([]Bill, int64, ListSummary, error) {
@@ -560,13 +581,22 @@ func (s *Service) List(ctx context.Context, c Caller, q ListQuery) ([]Bill, int6
 	return bills, total, sum, nil
 }
 
-// ListForCustomer returns one page of a shop customer's bills (own bills
-// only without bill.view_all).
-func (s *Service) ListForCustomer(ctx context.Context, c Caller, customerID bson.ObjectID, skip, limit int64) ([]Bill, int64, error) {
+// CustomerBillsQuery is a customer's bill list request (raw query values).
+type CustomerBillsQuery struct {
+	Status, PaymentStatus string
+	Skip, Limit           int64
+}
+
+// ListForCustomer returns one page of a shop customer's bills, newest
+// first (own bills only without bill.view_all), optionally narrowed by
+// status and a comma-separated payment-status list.
+func (s *Service) ListForCustomer(ctx context.Context, c Caller, customerID bson.ObjectID, q CustomerBillsQuery) ([]Bill, int64, error) {
 	if _, err := s.customers.Get(ctx, c.ShopID, customerID); err != nil {
 		return nil, 0, err
 	}
-	f, err := s.filter(c, ListQuery{CustomerID: &customerID, Skip: skip, Limit: limit})
+	f, err := s.filter(c, ListQuery{
+		CustomerID: &customerID, Status: q.Status, PaymentStatus: q.PaymentStatus, Skip: q.Skip, Limit: q.Limit,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
