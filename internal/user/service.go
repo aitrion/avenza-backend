@@ -18,17 +18,57 @@ type Auditor interface {
 	Record(ctx context.Context, e audit.Entry) error
 }
 
+// PhoneLinker is told when the phone that identifies a verified account
+// changes, so records that match on phone (shop customers, decision D12)
+// can be linked to or unlinked from the account. phone is the E.164 phone
+// of a verified account, or "" when the account has no usable phone. The
+// shop-customer module implements it; this package never imports it.
+type PhoneLinker interface {
+	SyncUserPhone(ctx context.Context, userID bson.ObjectID, phone string)
+}
+
+// Option configures the service.
+type Option func(*Service)
+
+// WithPhoneLinker sets the D12 phone linker.
+func WithPhoneLinker(l PhoneLinker) Option {
+	return func(s *Service) { s.linker = l }
+}
+
 // Service implements user rules. Other modules call it through interfaces
 // they define; they never touch the users collection.
 type Service struct {
-	repo  *Repository
-	audit Auditor
-	now   func() time.Time
+	repo   *Repository
+	audit  Auditor
+	linker PhoneLinker
+	now    func() time.Time
 }
 
 // NewService creates the user service.
-func NewService(repo *Repository, auditor Auditor) *Service {
-	return &Service{repo: repo, audit: auditor, now: func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }}
+func NewService(repo *Repository, auditor Auditor, opts ...Option) *Service {
+	s := &Service{repo: repo, audit: auditor, now: func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
+
+// LinkablePhone is the phone other records may be linked to by (D12): the
+// account's phone once its email is verified, otherwise "".
+func LinkablePhone(u User) string {
+	if !u.EmailVerified() {
+		return ""
+	}
+	return u.Phone
+}
+
+// syncPhone tells the linker about u's current linkable phone. Linking is
+// best effort: the user write has already succeeded.
+func (s *Service) syncPhone(ctx context.Context, u User, err error) (User, error) {
+	if err == nil && s.linker != nil {
+		s.linker.SyncUserPhone(context.WithoutCancel(ctx), u.ID, LinkablePhone(u))
+	}
+	return u, err
 }
 
 // NewAccount is the data for a new or re-registered account. Phone is raw
@@ -65,6 +105,16 @@ func (s *Service) GetByID(ctx context.Context, id bson.ObjectID) (User, error) {
 // FindByEmail loads a user by email (any case).
 func (s *Service) FindByEmail(ctx context.Context, email string) (User, error) {
 	return s.repo.FindByEmail(ctx, NormalizeEmail(email))
+}
+
+// FindByPhone loads a user by phone (raw input is normalised to E.164).
+// An unparseable phone gives ErrNotFound.
+func (s *Service) FindByPhone(ctx context.Context, raw string) (User, error) {
+	phone, err := NormalizePhone(raw)
+	if err != nil {
+		return User{}, ErrNotFound
+	}
+	return s.repo.FindByPhone(ctx, phone)
 }
 
 // FindByIdentifier loads a user by email or phone. An identifier that is
@@ -119,7 +169,7 @@ func (s *Service) CreateActive(ctx context.Context, a NewAccount) (User, error) 
 	if err := s.repo.Insert(ctx, u); err != nil {
 		return User{}, err
 	}
-	return u, nil
+	return s.syncPhone(ctx, u, nil)
 }
 
 // ReplacePending overwrites a pending account's name, phone and password.
@@ -137,18 +187,24 @@ func (s *Service) ActivatePending(ctx context.Context, id bson.ObjectID, a NewAc
 	if err != nil {
 		return User{}, err
 	}
-	return s.repo.ActivatePending(ctx, id, strings.TrimSpace(a.Name), phone, a.PasswordHash, s.now())
+	u, err := s.repo.ActivatePending(ctx, id, strings.TrimSpace(a.Name), phone, a.PasswordHash, s.now())
+	return s.syncPhone(ctx, u, err)
 }
 
 // MarkEmailVerified verifies the email and activates a pending account.
 func (s *Service) MarkEmailVerified(ctx context.Context, id bson.ObjectID) (User, error) {
-	return s.repo.MarkEmailVerified(ctx, id, s.now())
+	u, err := s.repo.MarkEmailVerified(ctx, id, s.now())
+	return s.syncPhone(ctx, u, err)
 }
 
 // SetPassword stores a new password hash; verifyEmail also verifies the
 // email (a reset code proves ownership).
 func (s *Service) SetPassword(ctx context.Context, id bson.ObjectID, hash string, verifyEmail bool) (User, error) {
-	return s.repo.SetPassword(ctx, id, hash, verifyEmail, s.now())
+	u, err := s.repo.SetPassword(ctx, id, hash, verifyEmail, s.now())
+	if !verifyEmail {
+		return u, err
+	}
+	return s.syncPhone(ctx, u, err)
 }
 
 // RecordLogin stores the login time.
@@ -185,7 +241,8 @@ func (s *Service) SetPhoneIfEmpty(ctx context.Context, id bson.ObjectID, raw str
 	if phone == "" {
 		return s.repo.FindByID(ctx, id)
 	}
-	return s.repo.SetPhoneIfEmpty(ctx, id, phone, s.now())
+	u, err := s.repo.SetPhoneIfEmpty(ctx, id, phone, s.now())
+	return s.syncPhone(ctx, u, err)
 }
 
 // ProfileUpdate is a partial profile change. Nil fields are unchanged; an
@@ -212,7 +269,11 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Profil
 		}
 		phone = &p
 	}
-	return s.repo.UpdateProfile(ctx, id, name, phone, s.now())
+	u, err := s.repo.UpdateProfile(ctx, id, name, phone, s.now())
+	if phone == nil {
+		return u, err
+	}
+	return s.syncPhone(ctx, u, err)
 }
 
 // EnsureSuperAdmin creates a Super Admin account. If a Super Admin with this
