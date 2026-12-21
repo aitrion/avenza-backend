@@ -299,3 +299,47 @@ func (r *Repository) SyncUserPhone(ctx context.Context, userID bson.ObjectID, ph
 	}
 	return nil
 }
+
+// Counts returns how many customers the shop has, and how many were
+// created at or after since.
+func (r *Repository) Counts(ctx context.Context, shopID bson.ObjectID, since time.Time) (total, created int64, err error) {
+	cur, err := r.coll.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{{Key: "shopId", Value: shopID}}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: nil},
+			{Key: "total", Value: bson.D{{Key: "$sum", Value: int64(1)}}},
+			{Key: "created", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
+				bson.D{{Key: "$gte", Value: bson.A{"$createdAt", since}}}, int64(1), int64(0),
+			}}}}}},
+		}}},
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("customer: counts: %w", err)
+	}
+	var rows []struct {
+		Total   int64 `bson:"total"`
+		Created int64 `bson:"created"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return 0, 0, fmt.Errorf("customer: decode counts: %w", err)
+	}
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	return rows[0].Total, rows[0].Created, nil
+}
+
+// WithBalance returns every customer of the shop with a positive khata
+// balance, largest first.
+func (r *Repository) WithBalance(ctx context.Context, shopID bson.ObjectID) ([]Customer, error) {
+	cur, err := r.coll.Find(ctx, ListFilter{ShopID: shopID, HasBalance: true}.filter(),
+		options.Find().SetSort(bson.D{{Key: "khata.balancePaise", Value: -1}, {Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, fmt.Errorf("customer: with balance: %w", err)
+	}
+	out := []Customer{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, fmt.Errorf("customer: decode with balance: %w", err)
+	}
+	return out, nil
+}

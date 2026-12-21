@@ -272,3 +272,43 @@ func (r *Repository) SumDeltas(ctx context.Context, shopID, productID bson.Objec
 	}
 	return rows[0].Available, rows[0].Reserved, nil
 }
+
+// Flow is the units that came into and went out of a shop's stock for one
+// product. A movement's on-hand change (available + reserved deltas) is
+// counted as in when positive and out when negative, so reserving or
+// releasing order stock (available <-> reserved) is neither.
+type Flow struct {
+	In  int64 `bson:"in"`
+	Out int64 `bson:"out"`
+}
+
+// Flows returns each product's units in and out from movements created in
+// [start, end). Products without movements are missing from the map.
+func (r *Repository) Flows(ctx context.Context, shopID bson.ObjectID, start, end time.Time) (map[bson.ObjectID]Flow, error) {
+	onHand := bson.D{{Key: "$add", Value: bson.A{"$availableDelta", "$reservedDelta"}}}
+	cur, err := r.movements.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: MovementFilter{ShopID: shopID, From: &start, To: &end}.bson()}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$productId"},
+			{Key: "in", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$max", Value: bson.A{onHand, 0}}}}}},
+			{Key: "out", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$max", Value: bson.A{
+				bson.D{{Key: "$multiply", Value: bson.A{onHand, -1}}}, 0,
+			}}}}}},
+		}}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("inventory: flows: %w", err)
+	}
+	var rows []struct {
+		ProductID bson.ObjectID `bson:"_id"`
+		Flow      `bson:",inline"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("inventory: decode flows: %w", err)
+	}
+	out := make(map[bson.ObjectID]Flow, len(rows))
+	for _, row := range rows {
+		out[row.ProductID] = row.Flow
+	}
+	return out, nil
+}

@@ -523,3 +523,20 @@ func (r *ProductRepository) Totals(ctx context.Context, shopID bson.ObjectID) (S
 	}
 	return rows[0], nil
 }
+
+// StockRows returns every product of the shop (active and inactive) with
+// its joined stock, by name.
+func (r *ProductRepository) StockRows(ctx context.Context, shopID bson.ObjectID) ([]productRow, error) {
+	pipeline := mongo.Pipeline{{{Key: "$match", Value: bson.D{{Key: "shopId", Value: shopID}}}}}
+	pipeline = append(pipeline, inventory.JoinStages(stockField)...)
+	pipeline = append(pipeline, bson.D{{Key: "$sort", Value: bson.D{{Key: "name", Value: 1}, {Key: "_id", Value: 1}}}})
+	cur, err := r.coll.Aggregate(ctx, pipeline, options.Aggregate().SetCollation(nameCollation))
+	if err != nil {
+		return nil, fmt.Errorf("catalog: stock rows: %w", err)
+	}
+	out := []productRow{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, fmt.Errorf("catalog: decode stock rows: %w", err)
+	}
+	return out, nil
+}

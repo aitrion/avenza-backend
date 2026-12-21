@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -134,16 +135,7 @@ func (r *Repository) Collected(ctx context.Context, shopID bson.ObjectID, from, 
 		}}},
 		{{Key: "$group", Value: bson.D{
 			{Key: "_id", Value: nil},
-			{Key: "total", Value: bson.D{{Key: "$sum", Value: bson.D{{Key: "$switch", Value: bson.D{
-				{Key: "branches", Value: bson.A{
-					bson.D{{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$type", TypePayment}}}}, {Key: "then", Value: "$amountPaise"}},
-					bson.D{
-						{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$reversedType", TypePayment}}}},
-						{Key: "then", Value: bson.D{{Key: "$multiply", Value: bson.A{"$amountPaise", -1}}}},
-					},
-				}},
-				{Key: "default", Value: 0},
-			}}}}}},
+			{Key: "total", Value: bson.D{{Key: "$sum", Value: collectedAmount}}},
 		}}},
 	})
 	if err != nil {
@@ -159,4 +151,145 @@ func (r *Repository) Collected(ctx context.Context, shopID bson.ObjectID, from, 
 		return 0, nil
 	}
 	return rows[0].Total, nil
+}
+
+// collectedAmount is the signed amount an entry adds to "collected":
+// payments count, reversals of payments subtract, everything else is 0.
+var collectedAmount = bson.D{{Key: "$switch", Value: bson.D{
+	{Key: "branches", Value: bson.A{
+		bson.D{{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$type", TypePayment}}}}, {Key: "then", Value: "$amountPaise"}},
+		bson.D{
+			{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$reversedType", TypePayment}}}},
+			{Key: "then", Value: bson.D{{Key: "$multiply", Value: bson.A{"$amountPaise", -1}}}},
+		},
+	}},
+	{Key: "default", Value: 0},
+}}}
+
+// CollectedByMethod is Collected split by payment method (a reversal
+// carries its payment's method).
+func (r *Repository) CollectedByMethod(ctx context.Context, shopID bson.ObjectID, from, to string) (map[string]int64, error) {
+	cur, err := r.coll.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{
+			{Key: "shopId", Value: shopID},
+			{Key: "type", Value: bson.D{{Key: "$in", Value: bson.A{TypePayment, TypeReversal}}}},
+			{Key: "entryDate", Value: bson.D{{Key: "$gte", Value: from}, {Key: "$lte", Value: to}}},
+		}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$method"},
+			{Key: "total", Value: bson.D{{Key: "$sum", Value: collectedAmount}}},
+		}}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("khata: collected by method: %w", err)
+	}
+	var rows []struct {
+		Method string `bson:"_id"`
+		Total  int64  `bson:"total"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("khata: decode collected by method: %w", err)
+	}
+	out := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		out[row.Method] += row.Total
+	}
+	return out, nil
+}
+
+// LastPayments returns, per customer, when their newest payment entry that
+// has not been reversed was recorded. Customers without one are missing.
+func (r *Repository) LastPayments(ctx context.Context, shopID bson.ObjectID, customerIDs []bson.ObjectID) (map[bson.ObjectID]time.Time, error) {
+	out := make(map[bson.ObjectID]time.Time, len(customerIDs))
+	if len(customerIDs) == 0 {
+		return out, nil
+	}
+	cur, err := r.coll.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{
+			{Key: "shopId", Value: shopID},
+			{Key: "shopCustomerId", Value: bson.D{{Key: "$in", Value: customerIDs}}},
+			{Key: "type", Value: TypePayment},
+		}}},
+		// Drop reversed payments (shop_reversed_unique serves the lookup).
+		{{Key: "$lookup", Value: bson.D{
+			{Key: "from", Value: CollectionName},
+			{Key: "let", Value: bson.D{{Key: "sid", Value: "$shopId"}, {Key: "eid", Value: "$_id"}}},
+			{Key: "pipeline", Value: bson.A{
+				bson.D{{Key: "$match", Value: bson.D{{Key: "$expr", Value: bson.D{{Key: "$and", Value: bson.A{
+					bson.D{{Key: "$eq", Value: bson.A{"$shopId", "$$sid"}}},
+					bson.D{{Key: "$eq", Value: bson.A{"$reversedEntryId", "$$eid"}}},
+				}}}}}}},
+				bson.D{{Key: "$limit", Value: 1}},
+				bson.D{{Key: "$project", Value: bson.D{{Key: "_id", Value: 1}}}},
+			}},
+			{Key: "as", Value: "reversal"},
+		}}},
+		{{Key: "$match", Value: bson.D{{Key: "reversal", Value: bson.D{{Key: "$size", Value: 0}}}}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$shopCustomerId"},
+			{Key: "at", Value: bson.D{{Key: "$max", Value: "$createdAt"}}},
+		}}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("khata: last payments: %w", err)
+	}
+	var rows []struct {
+		ID bson.ObjectID `bson:"_id"`
+		At time.Time     `bson:"at"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("khata: decode last payments: %w", err)
+	}
+	for _, row := range rows {
+		out[row.ID] = row.At
+	}
+	return out, nil
+}
+
+// NetAllocated sums, per bill, the khata payments allocated to it minus the
+// reversals of such payments (a reversal copies its payment's allocations).
+// Bills without allocations are missing from the map.
+func (r *Repository) NetAllocated(ctx context.Context, shopID bson.ObjectID, billIDs []bson.ObjectID) (map[bson.ObjectID]int64, error) {
+	out := make(map[bson.ObjectID]int64, len(billIDs))
+	if len(billIDs) == 0 {
+		return out, nil
+	}
+	in := bson.D{{Key: "$in", Value: billIDs}}
+	sign := bson.D{{Key: "$switch", Value: bson.D{
+		{Key: "branches", Value: bson.A{
+			bson.D{{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$type", TypePayment}}}}, {Key: "then", Value: "$allocations.amountPaise"}},
+			bson.D{
+				{Key: "case", Value: bson.D{{Key: "$eq", Value: bson.A{"$reversedType", TypePayment}}}},
+				{Key: "then", Value: bson.D{{Key: "$multiply", Value: bson.A{"$allocations.amountPaise", -1}}}},
+			},
+		}},
+		{Key: "default", Value: 0},
+	}}}
+	cur, err := r.coll.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.D{
+			{Key: "shopId", Value: shopID},
+			{Key: "type", Value: bson.D{{Key: "$in", Value: bson.A{TypePayment, TypeReversal}}}},
+			{Key: "allocations.billId", Value: in},
+		}}},
+		{{Key: "$unwind", Value: "$allocations"}},
+		{{Key: "$match", Value: bson.D{{Key: "allocations.billId", Value: in}}}},
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: "$allocations.billId"},
+			{Key: "net", Value: bson.D{{Key: "$sum", Value: sign}}},
+		}}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("khata: net allocations: %w", err)
+	}
+	var rows []struct {
+		ID  bson.ObjectID `bson:"_id"`
+		Net int64         `bson:"net"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("khata: decode net allocations: %w", err)
+	}
+	for _, row := range rows {
+		out[row.ID] = row.Net
+	}
+	return out, nil
 }

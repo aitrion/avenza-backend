@@ -69,6 +69,12 @@ type Auditor interface {
 	Record(ctx context.Context, e audit.Entry) error
 }
 
+// Allocations sums khata payment allocations to bills, net of reversals
+// (implemented by *khata.Ledger). Only the paidAtBillPaise backfill uses it.
+type Allocations interface {
+	NetAllocated(ctx context.Context, shopID bson.ObjectID, billIDs []bson.ObjectID) (map[bson.ObjectID]int64, error)
+}
+
 // Deps are the service's collaborators.
 type Deps struct {
 	Repo      *Repository
@@ -81,6 +87,8 @@ type Deps struct {
 	Tx        Transactor
 	Users     Users
 	Audit     Auditor
+	// Allocations is optional; without it BackfillPaidAtBill does nothing.
+	Allocations Allocations
 }
 
 // Service implements bills.
@@ -95,6 +103,7 @@ type Service struct {
 	tx        Transactor
 	users     Users
 	audit     Auditor
+	allocs    Allocations
 	now       func() time.Time
 }
 
@@ -102,7 +111,7 @@ type Service struct {
 func NewService(d Deps) *Service {
 	return &Service{
 		repo: d.Repo, products: d.Products, stock: d.Stock, seq: d.Sequences, shops: d.Shops, customers: d.Customers,
-		ledger: d.Ledger, tx: d.Tx, users: d.Users, audit: d.Audit,
+		ledger: d.Ledger, tx: d.Tx, users: d.Users, audit: d.Audit, allocs: d.Allocations,
 		now: func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) },
 	}
 }
@@ -348,6 +357,7 @@ func (s *Service) prepare(ctx context.Context, c Caller, in CreateInput, preview
 			Quantity: it.quantity, FreeQuantity: it.free, UnitPricePaise: calcLines[i].UnitPricePaise, MRPPaise: pr.MRPPaise,
 			ListPricePaise: pr.SellingPricePaise, DiscountPaise: lr.DiscountPaise, TaxRateBps: pr.TaxRateBps,
 			TaxablePaise: lr.TaxablePaise, TaxPaise: lr.TaxPaise, CGSTPaise: lr.CGSTPaise, SGSTPaise: lr.SGSTPaise, TotalPaise: lr.TotalPaise,
+			PurchasePricePaise: pr.PurchasePricePaise,
 		})
 	}
 

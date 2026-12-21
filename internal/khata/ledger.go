@@ -80,3 +80,9 @@ func (l *Ledger) Post(ctx context.Context, e Entry, requireBalance *int64) (Entr
 	}
 	return e, nil
 }
+
+// NetAllocated sums, per bill, the khata payments allocated to it net of
+// reversals (billing's paidAtBillPaise backfill uses it).
+func (l *Ledger) NetAllocated(ctx context.Context, shopID bson.ObjectID, billIDs []bson.ObjectID) (map[bson.ObjectID]int64, error) {
+	return l.repo.NetAllocated(ctx, shopID, billIDs)
+}
