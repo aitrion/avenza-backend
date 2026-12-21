@@ -48,6 +48,9 @@ internal/invitation/     invitations (create, resend, accept; linked to invited 
 internal/shop/           shops: model, validation, settings (tax, invoice, marketplace, payment), QR assets
 internal/shop/shophttp/  shop-scoped and public shop HTTP handlers (subpackage to avoid an import cycle)
 internal/staff/          employees: invite, list, permission toggles, disable/enable, owner invites
+internal/catalog/        categories and products, plus the product-centric stock views (stock-in, adjust, summary, low stock)
+internal/inventory/      the only writer of stock: inventory records, stock_movements ledger, Apply for bills and orders
+internal/counter/        atomic per-shop sequences (generated SKUs)
 internal/admin/          platform admin: dashboard, shops, customers, audit-log reads
 internal/platformsettings/ platform settings (single document)
 internal/audit/          audit log writes and reads
@@ -176,6 +179,21 @@ Web clients send `X-Client: web` and receive the refresh token in the `avenza_rt
 | POST | `/api/v1/shops/{shopId}/employees/{membershipId}/disable` | Disable an employee (`staff.manage`) |
 | POST | `/api/v1/shops/{shopId}/employees/{membershipId}/enable` | Re-enable an employee (`staff.manage`) |
 | POST | `/api/v1/shops/{shopId}/employees/{membershipId}/resend-invite` | Resend an employee invitation (202, `staff.manage`) |
+| GET | `/api/v1/shops/{shopId}/categories` | List categories with product counts: `status` (`catalog.view`) |
+| POST | `/api/v1/shops/{shopId}/categories` | Create a category (`catalog.manage`) |
+| PATCH | `/api/v1/shops/{shopId}/categories/{categoryId}` | Rename, reorder, archive or restore a category (`catalog.manage`) |
+| GET | `/api/v1/shops/{shopId}/products` | Search products: `q`, `categoryId`, `status`, `stock=in\|low\|out`, `sort`, `page`, `pageSize` (`catalog.view`) |
+| GET | `/api/v1/shops/{shopId}/products/lookup` | Exact barcode or SKU lookup: `code` (`catalog.view`) |
+| POST | `/api/v1/shops/{shopId}/products` | Create a product with opening stock; blank SKU is generated (`catalog.manage`) |
+| GET | `/api/v1/shops/{shopId}/products/{productId}` | Product with stock (`catalog.view`) |
+| PATCH | `/api/v1/shops/{shopId}/products/{productId}` | Edit a product with its `version`; price/tax changes need `catalog.price.update` (`catalog.manage`) |
+| POST | `/api/v1/shops/{shopId}/products/{productId}/deactivate` | Deactivate a product (`catalog.manage`) |
+| POST | `/api/v1/shops/{shopId}/products/{productId}/activate` | Activate a product (`catalog.manage`) |
+| POST | `/api/v1/shops/{shopId}/products/{productId}/stock-in` | Record received stock (`inventory.stock_in`) |
+| POST | `/api/v1/shops/{shopId}/products/{productId}/adjust` | Adjust stock: damage, expiry, count or other (`inventory.adjust`) |
+| GET | `/api/v1/shops/{shopId}/stock-movements` | Stock ledger: `productId`, `type`, `from`, `to`, `page`, `pageSize` (`inventory.view`) |
+| GET | `/api/v1/shops/{shopId}/inventory/summary` | Product counts, units, low/out counts, stock value (`inventory.view`) |
+| GET | `/api/v1/shops/{shopId}/inventory/low-stock` | Low and out-of-stock products, out first: `limit` (`inventory.view`) |
 | GET | `/api/v1/marketplace/shops/{shopId}/payment-qr` | Public payment QR image of a visible, active marketplace shop |
 
 ## Commands

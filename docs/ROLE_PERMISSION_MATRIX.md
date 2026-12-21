@@ -37,8 +37,9 @@ Authorisation has two separate scopes:
 | `staff.view` | List employees | ✅ | ❌ |
 | `staff.manage` | Invite, change permissions, deactivate employees | ✅ | ❌ |
 | `catalog.view` | View categories and products | ✅ | ✅ |
-| `catalog.manage` | Create, edit and deactivate categories and products, change prices | ✅ | ❌ |
-| `catalog.cost.view` | See purchase prices and margins | ✅ | ❌ |
+| `catalog.manage` | Create, edit and deactivate categories and products | ✅ | ❌ |
+| `catalog.cost.view` | See purchase prices, margins and stock value (`purchasePricePaise` and `stockValuePaise` are null without it) | ✅ | ❌ |
+| `catalog.price.update` | Change a product's selling price, MRP, purchase price or GST rate (M3; not an employee toggle) | ✅ | ❌ |
 | `inventory.view` | View stock levels and movements | ✅ | ✅ |
 | `inventory.stock_in` | Record received stock | ✅ | ❌ |
 | `inventory.adjust` | Damage, expiry and count adjustments | ✅ | ❌ |
@@ -91,6 +92,21 @@ Staff rules enforced by `internal/staff`:
 | `POST /shops/{shopId}/employees`, `PATCH .../employees/{membershipId}`, `POST .../{membershipId}/disable`, `.../enable`, `.../resend-invite` | `staff.manage` |
 | `GET /marketplace/shops/{shopId}/payment-qr` | public; 404 unless the platform marketplace is on and the shop is visible, active, within its validity dates and has a QR image |
 
+## Shop-scoped routes (M3)
+
+| Route | Permission |
+|---|---|
+| `GET /shops/{shopId}/categories` | `catalog.view` |
+| `POST /shops/{shopId}/categories`, `PATCH .../categories/{categoryId}` | `catalog.manage` |
+| `GET /shops/{shopId}/products`, `GET .../products/lookup`, `GET .../products/{productId}` | `catalog.view` |
+| `POST /shops/{shopId}/products`, `POST .../products/{productId}/deactivate`, `.../activate` | `catalog.manage` |
+| `PATCH /shops/{shopId}/products/{productId}` | `catalog.manage`, plus `catalog.price.update` to change `sellingPricePaise`, `mrpPaise`, `purchasePricePaise` or `taxRateBps` (`403 forbidden` otherwise; resending an unchanged value is allowed). Sending `purchasePricePaise` also needs `catalog.cost.view`. |
+| `POST /shops/{shopId}/products/{productId}/stock-in` | `inventory.stock_in` |
+| `POST /shops/{shopId}/products/{productId}/adjust` | `inventory.adjust` |
+| `GET /shops/{shopId}/stock-movements`, `GET .../inventory/summary`, `GET .../inventory/low-stock` | `inventory.view` |
+
+Creating a product needs only `catalog.manage` (its prices are part of creating it). Purchase prices are redacted in every product response, list and summary for callers without `catalog.cost.view`. `catalog.price.update` is part of the owner's defaults, so existing owner memberships have it with no migration (effective permissions are computed per request).
+
 ## Platform (Super Admin)
 
 Every `/admin/*` route requires `platformRole == "super_admin"` (`RequirePlatformRole("super_admin")`); any other signed-in user gets `403 forbidden`. Finer platform permissions are not needed while there is one platform role. Every Super Admin write is audited.
@@ -117,7 +133,7 @@ The Super Admin does not get shop-scoped access by being Super Admin: `/shops/{s
 5. **Owner protection.** A shop always has at least one active owner. The last owner cannot be removed or demoted.
 6. **No privilege escalation.** A user with `staff.manage` cannot grant permissions they do not hold, and cannot change their own permissions.
 7. **Disabled users or memberships** fail on their next shop-scoped request. Existing access tokens expire within 15 minutes, and refresh fails immediately.
-8. **Audited:** staff invitations, permission changes, staff deactivation and reactivation, payment detail changes, stock adjustments, bill cancellations, Khata payments, tax and invoice setting changes, shop status and validity changes, and all Super Admin actions on shops and users.
+8. **Audited:** staff invitations, permission changes, staff deactivation and reactivation, payment detail changes, product price changes, product deactivation and activation, stock-in, stock adjustments, bill cancellations, Khata payments, tax and invoice setting changes, shop status and validity changes, and all Super Admin actions on shops and users.
 9. **Super Admin support access** to a shop's private data, if ever needed, goes through an explicit, time-limited, audited grant. It is not a default bypass.
 
 ## Required tests

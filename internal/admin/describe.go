@@ -34,6 +34,11 @@ var actionLabels = map[string]string{
 	audit.ActionStaffEnabled:               "Employee enabled",
 	audit.ActionStaffInviteResent:          "Employee invitation sent again",
 	audit.ActionPlatformSettingsUpdated:    "Platform settings updated",
+	audit.ActionProductPriceChanged:        "Product price changed",
+	audit.ActionProductDeactivated:         "Product deactivated",
+	audit.ActionProductActivated:           "Product activated",
+	audit.ActionInventoryStockIn:           "Stock received",
+	audit.ActionInventoryAdjusted:          "Stock adjusted",
 }
 
 // Describe turns an audit entry into a one-line, human-readable summary.

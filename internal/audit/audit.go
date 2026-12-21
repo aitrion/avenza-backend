@@ -51,6 +51,15 @@ const (
 	ActionPlatformSettingsUpdated    = "platform.settings_updated"
 )
 
+// Actions recorded from M3 (catalogue and inventory).
+const (
+	ActionProductPriceChanged = "product.price_changed"
+	ActionProductDeactivated  = "product.deactivated"
+	ActionProductActivated    = "product.activated"
+	ActionInventoryStockIn    = "inventory.stock_in"
+	ActionInventoryAdjusted   = "inventory.adjusted"
+)
+
 // Actor is who performed the action.
 type Actor struct {
 	UserID         bson.ObjectID `bson:"userId"`

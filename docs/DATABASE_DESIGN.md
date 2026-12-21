@@ -2,7 +2,7 @@
 
 MongoDB with **shared collections and shop-level tenant isolation**. Every shop-owned document carries `shopId`.
 
-> **Status:** the identity collections (`users`, `sessions`, `otp_verifications`, `memberships`, `invitations`, `audit_logs`) are implemented (M1). `shops`, `shop_assets` and `platform_settings` are implemented (M2). The rest is the V1 design. Each module creates its own indexes at startup with idempotent `createIndexes` calls. Review this document before adding a collection.
+> **Status:** the identity collections (`users`, `sessions`, `otp_verifications`, `memberships`, `invitations`, `audit_logs`) are implemented (M1). `shops`, `shop_assets` and `platform_settings` are implemented (M2). `categories`, `products`, `inventory`, `stock_movements` and `counters` are implemented (M3). The rest is the V1 design. Each module creates its own indexes at startup with idempotent `createIndexes` calls. Review this document before adding a collection.
 
 ## Conventions
 
@@ -13,8 +13,8 @@ MongoDB with **shared collections and shop-level tenant isolation**. Every shop-
 | Timestamps | `createdAt` and `updatedAt` as BSON dates in UTC |
 | Money | `int64` **paise**, field suffix `Paise` (`pricePaise: 4999` means ₹49.99). Never use floats. |
 | Tax rates | basis points (`taxRateBps: 1800` means 18%) |
-| Quantities | `int64` in the product's base unit. Fractional units (kg, litre) are stored in milli-units, to be decided when weighed products are in scope. |
-| Soft delete | products and categories are archived (`status: "archived"`), never deleted. Bills, orders, stock movements and audit logs are never deleted. |
+| Quantities | `int64` whole numbers of the product's unit (`pcs`, `box`, `strip`, `pack`, `dozen`, `kg`, `g`, `l`, `ml`). V1 has no fractional quantities: sell loose goods in `g` or `ml` if needed. |
+| Soft delete | categories are archived (`status: "archived"`) and products deactivated (`status: "inactive"`), never deleted. Bills, orders, stock movements and audit logs are never deleted. |
 | Strings | emails are stored lowercased and trimmed. Phone numbers are stored in E.164 (`+919876543210`); the API accepts a 10-digit Indian number or E.164 and normalises it. |
 | Dates (no time) | stored as `YYYY-MM-DD` strings in the shop's timezone (Asia/Kolkata), for example shop validity. They compare correctly as strings. |
 
@@ -135,31 +135,52 @@ Balance = sum(debits) − sum(payments). A payment allocated to a bill updates t
 _id, shopId, name, slug, parentId?, sortOrder, status: "active" | "archived", createdAt, updatedAt
 ```
 
+The slug comes from the name and is made unique in the shop with a numeric suffix (`others`, `others-2`). A parent must be an active top-level category (one level of nesting). Sibling names are unique case-insensitively (checked by the service). `productCount` in the API is computed from `products`.
+
 **`products`**
 
 ```
 _id, shopId, categoryId?, name, description?, brand?, sku, barcode?,
-unit ("pcs", "kg", ...), packSize?, pricePaise, mrpPaise?, costPaise?,
-taxRateBps, hsnCode?, images: [{ url, publicId }],
-status: "active" | "archived", marketplaceVisible: bool, createdAt, updatedAt
+unit: "pcs" | "box" | "strip" | "pack" | "dozen" | "kg" | "g" | "l" | "ml", packSize?,
+sellingPricePaise, mrpPaise?, purchasePricePaise?, taxRateBps (0, 500, 1200, 1800, 2800), hsnCode?,
+batchNo?, expiryDate? ("YYYY-MM"), status: "active" | "inactive", marketplaceVisible: bool,
+createdBy?, version, createdAt, updatedAt
 ```
 
-**`inventory`**: one document per product per shop. It is written **only** by the inventory module.
+- `sku` is stored upper-case and unique per shop. A blank SKU is generated from the shop's `sku` counter as `SKU-000123`; numbers already taken by a hand-entered SKU are skipped.
+- `barcode` is unique per shop when present (partial index).
+- `version` starts at 1 and increases on every write (edit, deactivate/activate, stock-in price/batch update). Edits are `replaceOne({_id, shopId, version})`; no match means the client's copy is stale (`409 conflict`).
+- The selling price may not exceed the MRP. `taxRateBps` defaults to the shop's `settings.tax.defaultTaxRateBps`.
+- No image fields in V1 (founder decision).
+- Stock is **not** stored here; see `inventory`.
+
+**`inventory`**: one document per product per shop. It is written **only** by the inventory module (`internal/inventory`).
 
 ```
-_id, shopId, productId, available, reserved, lowStockThreshold?, updatedAt
+_id, shopId, productId, available, reserved, lowStockThreshold, createdAt, updatedAt
 // on hand = available + reserved
 ```
 
-**`stock_movements`**: append-only ledger. The sum of movements must equal current stock.
+- Created with the product (opening stock, threshold default 5). A missing record reads as zero stock.
+- `isOut` = `available == 0`; `isLow` = `0 < available <= lowStockThreshold`. The two never hold together.
+- Product read models (list with `stock` filter or `sort=stock`, low stock, summary) attach it with a `$lookup` built by `inventory.JoinStages`, so only the inventory package knows this layout. Nothing outside the inventory package writes it.
+
+**`stock_movements`**: append-only ledger. The sum of a product's `availableDelta` equals its `available`, and the sum of `reservedDelta` equals `reserved`.
 
 ```
-_id, shopId, productId,
+_id, shopId, productId, productName (snapshot),
 type: "opening" | "stock_in" | "sale" | "sale_reversal" | "order_reserve" | "order_release"
-      | "order_fulfil" | "adjust_damage" | "adjust_expiry" | "adjust_count" | "return",
-availableDelta, reservedDelta,
-source: { type: "bill" | "order" | "adjustment", id },
-reason?, actorUserId, requestId, createdAt
+      | "order_fulfil" | "adjust_damage" | "adjust_expiry" | "adjust_count" | "adjust_other" | "return",
+availableDelta, reservedDelta, balanceAfter (available after), reservedAfter,
+source: { type: "bill" | "order" | "adjustment" | "stock_in" | "product", id?, label? },
+reason? (adjustment reason), note?, batchNo?, expiryDate?, purchasePricePaise? (stock-in),
+actor?: { userId, name (snapshot) }, requestId, createdAt
+```
+
+**`counters`**: atomic per-shop sequences (`findOneAndUpdate` with `$inc`, upsert).
+
+```
+_id: "{shopId}:{name}", shopId, name ("sku"; later invoice and order sequences), seq, updatedAt
 ```
 
 ### Billing and orders
@@ -295,14 +316,20 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | shop_customers | `{userId: 1, shopId: 1}` partial | a customer's shops, bills and Khata |
 | khata_entries | `{shopId: 1, shopCustomerId: 1, createdAt: -1}` | customer ledger and balance |
 | khata_entries | `{shopId: 1, billId: 1}` partial | bill allocations |
-| categories | `{shopId: 1, slug: 1}` unique | |
-| products | `{shopId: 1, sku: 1}` unique | SKU uniqueness per shop |
-| products | `{shopId: 1, barcode: 1}` unique, partial | barcode scan, price comparison |
+| categories | `{shopId: 1, slug: 1}` unique (`shop_slug_unique`) | slug per shop |
+| categories | `{shopId: 1, status: 1, sortOrder: 1}` | category list |
+| categories | `{shopId: 1, parentId: 1, name: 1}` collation `en`/2 | sibling name check |
+| products | `{shopId: 1, sku: 1}` unique (`shop_sku_unique`) | SKU uniqueness per shop |
+| products | `{shopId: 1, barcode: 1}` unique, partial (`shop_barcode_unique`) | barcode scan, price comparison |
 | products | `{shopId: 1, status: 1, categoryId: 1, name: 1}` | lists and filters |
+| products | `{shopId: 1, name: 1}` collation `en`/2; `{shopId: 1, updatedAt: -1}`; `{shopId: 1, sellingPricePaise: 1}`; `{shopId: 1, categoryId: 1}` | sorts, category counts |
 | inventory | `{shopId: 1, productId: 1}` unique | one stock record per product |
 | inventory | `{shopId: 1, available: 1}` | low-stock queries |
+| stock_movements | `{shopId: 1, createdAt: -1, _id: -1}` | shop ledger, newest first |
 | stock_movements | `{shopId: 1, productId: 1, createdAt: -1}` | product ledger |
+| stock_movements | `{shopId: 1, type: 1, createdAt: -1}` | type filter, reports |
 | stock_movements | `{shopId: 1, "source.type": 1, "source.id": 1}` | reversal and idempotency checks |
+| counters | `{shopId: 1}` (documents addressed by `_id`) | per-shop maintenance |
 | bills | `{shopId: 1, invoiceNumber: 1}` unique | invoice uniqueness |
 | bills | `{shopId: 1, idempotencyKey: 1}` unique | safe retries |
 | bills | `{shopId: 1, createdAt: -1}`; `{shopId: 1, createdBy: 1, createdAt: -1}` | bill lists, employee history, reports |
@@ -330,6 +357,13 @@ updateOne({ shopId, productId, reserved: { $gte: qty } }, { $inc: { available: q
 ```
 
 Two cashiers selling the last unit at the same time cannot both succeed. One update matches and the other gets `insufficient_stock`.
+
+Implemented in `internal/inventory` (M3):
+
+- `Service.Apply(ctx, shopID, lines, kind, source, actor)` is the entry point for bills and orders. Each line is a `findOneAndUpdate` with the condition above (`available >= qty` for decrements, `reserved >= qty` for release and fulfil) and returns the balance for the movement. If a later line fails, the lines already applied are reverted with the opposite update and no movement is written, so a multi-line sale changes all lines or none. Movements are inserted after every line succeeded; if that insert fails, the lines are reverted too.
+- When `ctx` carries a MongoDB session in a transaction (M4 bill creation), Apply skips the manual revert: aborting the transaction undoes everything.
+- Without a transaction there is a crash window between the stock update and the movement insert (or the revert); a failed revert is logged at error level with the shop, product and request ID. A stock count fixes the difference.
+- A stock count (`adjust_count`) is a compare-and-set on the current `available` (retried a few times), so a concurrent sale is never overwritten.
 
 ### Bill creation is one transaction
 
@@ -372,6 +406,6 @@ Multi-document transactions need a replica set:
 
 1. **Invoice numbering reset:** per financial year (common for GST) or never. The prefix is configurable per shop. (M4)
 2. **Tax-inclusive or tax-exclusive prices** per shop, and the invoice types needed (tax invoice or bill of supply). This needs review by a tax professional. (M4)
-3. **Fractional quantities** for weighed goods. (M3)
+3. ~~**Fractional quantities** for weighed goods.~~ Decided for V1 (M3): whole numbers only; loose goods can use `g` or `ml`.
 4. **Order reservation expiry** duration, for example 2 hours after placement if not accepted. (M6)
 5. **Audit log retention period.**

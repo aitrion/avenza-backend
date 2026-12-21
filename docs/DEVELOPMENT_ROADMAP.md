@@ -16,7 +16,7 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 4 | Super Admin dashboard and shop onboarding | 🟡 backend implemented | M2 |
 | 5 | Shop Owner dashboard | ⬜ | M5 |
 | 6 | Employee management | 🟡 backend implemented | M2 |
-| 7 | Product and inventory management | ⬜ | M3 |
+| 7 | Product and inventory management | 🟡 backend implemented | M3 |
 | 8 | Billing and A4 PDF invoices | ⬜ | M4 |
 | 9 | Customer management and Khata Book | ⬜ | M4 |
 | 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
@@ -84,6 +84,23 @@ Backend implemented on `feature/v1-admin-shops-staff` (branched from `feature/v1
 - [ ] Web: platform-admin console, business shell and shop picker, shop settings, employees
 
 Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shops, `shop_assets`, `platform_settings`, invited memberships) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (payment permission, employee toggles).
+
+## Phase 7 (M3): products and inventory
+
+Backend implemented on `feature/v1-catalog-inventory` (branched from `feature/v1-admin-shops-staff`, not merged yet).
+
+- [x] Categories: create, rename, reorder, archive and restore; slug unique per shop; one level of nesting; product counts
+- [x] Products: name, brand, category, SKU (generated `SKU-000123` from a per-shop counter when blank), barcode, unit, pack size, selling price, MRP, purchase price, GST rate, HSN, batch and expiry; SKU and barcode unique per shop (`sku_taken`, `barcode_taken`); no product images (founder decision)
+- [x] Product search (name, brand, SKU, barcode), category, status and stock filters, whitelisted sorts, pagination; exact barcode/SKU lookup for scanners
+- [x] Optimistic concurrency on product edits (`version`, stale → `409 conflict`); price and tax edits need the new `catalog.price.update` permission; purchase prices and stock value are hidden without `catalog.cost.view`
+- [x] Inventory module is the only writer of stock: conditional atomic updates (never below zero, `insufficient_stock`), one `stock_movements` entry per change, opening stock, stock-in (updates purchase price, batch, expiry), adjustments (damage, expiry, count, other)
+- [x] `inventory.Service.Apply` for bills (M4) and orders (M6): sale, sale reversal, return, reserve, release, fulfil; all lines or none (compensation, or the caller's transaction)
+- [x] Stock ledger with filters, inventory summary and low-stock list (out of stock first)
+- [x] Audit: price changes, product deactivate/activate, stock-in and adjustments
+- [x] OpenAPI 0.4.0 covers every M3 endpoint; integration tests for duplicates, versions, permissions, cost redaction, 50 concurrent decrements, all-or-nothing Apply, summary numbers and cross-shop isolation
+- [ ] Web: products, categories, inventory pages
+
+Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (categories, products, inventory, stock movements, counters) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (`catalog.price.update`, M3 routes).
 
 ## Business rules every phase must respect
 

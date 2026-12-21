@@ -34,6 +34,7 @@ const (
 	PermCatalogView         = "catalog.view"
 	PermCatalogManage       = "catalog.manage"
 	PermCatalogCostView     = "catalog.cost.view"
+	PermCatalogPriceUpdate  = "catalog.price.update"
 	PermInventoryView       = "inventory.view"
 	PermInventoryStockIn    = "inventory.stock_in"
 	PermInventoryAdjust     = "inventory.adjust"
@@ -57,7 +58,7 @@ const (
 var AllPermissions = sortedCopy([]string{
 	PermShopView, PermShopUpdate, PermShopSettingsTax, PermShopSettingsInvoice, PermShopSettingsPayment,
 	PermStaffView, PermStaffManage,
-	PermCatalogView, PermCatalogManage, PermCatalogCostView,
+	PermCatalogView, PermCatalogManage, PermCatalogCostView, PermCatalogPriceUpdate,
 	PermInventoryView, PermInventoryStockIn, PermInventoryAdjust,
 	PermBillCreate, PermBillViewOwn, PermBillViewAll, PermBillDiscount, PermBillCancel,
 	PermCustomerView, PermCustomerCreate, PermCustomerManage,
