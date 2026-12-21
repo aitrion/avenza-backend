@@ -31,6 +31,7 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/mailer"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/password"
 	"github.com/mr-keshavraj/avenza-backend/internal/platformsettings"
+	"github.com/mr-keshavraj/avenza-backend/internal/report"
 	"github.com/mr-keshavraj/avenza-backend/internal/server"
 	"github.com/mr-keshavraj/avenza-backend/internal/shop"
 	"github.com/mr-keshavraj/avenza-backend/internal/shop/shophttp"
@@ -70,6 +71,7 @@ type App struct {
 	Customers   *customer.Service
 	Billing     *billing.Service
 	Khata       *khata.Service
+	Reports     *report.Service
 	Sender      mailer.Sender
 	// AuthMiddleware and TenantContext are the seams shop-scoped routes
 	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
@@ -170,11 +172,26 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	ledger := khata.NewLedger(khataRepo, customerSvc)
 	billingSvc := billing.NewService(billing.Deps{
 		Repo: billRepo, Products: catalogSvc, Stock: inventorySvc, Sequences: counterRepo, Shops: shopSvc,
-		Customers: customerSvc, Ledger: ledger, Tx: tx, Users: userSvc, Audit: auditSvc,
+		Customers: customerSvc, Ledger: ledger, Tx: tx, Users: userSvc, Audit: auditSvc, Allocations: ledger,
 	})
 	khataSvc := khata.NewService(khata.Deps{
 		Repo: khataRepo, Ledger: ledger, Accounts: customerSvc, Bills: billingSvc, Tx: tx, Users: userSvc, Audit: auditSvc,
 	})
+	// Dashboards and reports compose the owning modules' read models.
+	reportSvc := report.NewService(report.Deps{
+		Bills: billingSvc, Catalog: catalogSvc, Stock: inventorySvc, Customers: customerSvc, Khata: khataSvc,
+	})
+
+	// Bills stored before payment.paidAtBillPaise existed get it from their
+	// paidPaise minus khata allocations (idempotent; a no-op once done).
+	bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer bcancel()
+	if res, err := billingSvc.BackfillPaidAtBill(bctx); err != nil {
+		return nil, fmt.Errorf("app: backfill paidAtBillPaise: %w", err)
+	} else if res.Updated > 0 || res.Skipped > 0 {
+		log.Info("backfilled bills.payment.paidAtBillPaise",
+			zap.Int("updated", res.Updated), zap.Int("clamped", res.Clamped), zap.Int("skipped", res.Skipped))
+	}
 
 	authCfg := auth.DefaultConfig(cfg.Auth.JWTAccessSecret, cfg.Auth.JWTAccessSecretPrevious, cfg.Auth.OTPHMACSecret)
 	if opts.AuthConfig != nil {
@@ -210,6 +227,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			customer.NewHandler(customerSvc, validator, authn, tenant),
 			billing.NewHandler(billingSvc, validator, authn, tenant),
 			khata.NewHandler(khataSvc, validator, authn, tenant),
+			report.NewHandler(reportSvc, authn, tenant),
 		},
 	})
 
@@ -218,6 +236,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Users: userSvc, Memberships: membershipSvc, Invitations: invitationSvc, Auth: authSvc,
 		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
 		Catalog: catalogSvc, Inventory: inventorySvc, Customers: customerSvc, Billing: billingSvc, Khata: khataSvc,
+		Reports:        reportSvc,
 		AuthMiddleware: authMW,
 		TenantContext:  tenant,
 	}, nil

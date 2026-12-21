@@ -72,7 +72,7 @@ func New(d Deps) *fiber.App {
 		AllowOrigins:     d.Config.CORS.AllowedOrigins,
 		AllowMethods:     []string{fiber.MethodGet, fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete, fiber.MethodOptions},
 		AllowHeaders:     []string{fiber.HeaderAuthorization, fiber.HeaderContentType, fiber.HeaderXRequestID, "Idempotency-Key", "X-Client", "X-Requested-With"},
-		ExposeHeaders:    []string{fiber.HeaderXRequestID, fiber.HeaderRetryAfter},
+		ExposeHeaders:    []string{fiber.HeaderXRequestID, fiber.HeaderRetryAfter, fiber.HeaderContentDisposition}, // the filename of report CSVs
 		AllowCredentials: true,
 		MaxAge:           600,
 	}))
