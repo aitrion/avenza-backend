@@ -15,7 +15,10 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/admin"
 	"github.com/mr-keshavraj/avenza-backend/internal/audit"
 	"github.com/mr-keshavraj/avenza-backend/internal/auth"
+	"github.com/mr-keshavraj/avenza-backend/internal/catalog"
+	"github.com/mr-keshavraj/avenza-backend/internal/counter"
 	"github.com/mr-keshavraj/avenza-backend/internal/health"
+	"github.com/mr-keshavraj/avenza-backend/internal/inventory"
 	"github.com/mr-keshavraj/avenza-backend/internal/invitation"
 	"github.com/mr-keshavraj/avenza-backend/internal/membership"
 	"github.com/mr-keshavraj/avenza-backend/internal/notification"
@@ -59,6 +62,8 @@ type App struct {
 	Admin       *admin.Service
 	Platform    *platformsettings.Service
 	Audit       *audit.Service
+	Catalog     *catalog.Service
+	Inventory   *inventory.Service
 	Sender      mailer.Sender
 	// AuthMiddleware and TenantContext are the seams shop-scoped routes
 	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
@@ -82,10 +87,15 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	otpRepo := auth.NewOTPRepository(mdb)
 	shopRepo := shop.NewRepository(mdb)
 	shopAssets := shop.NewAssetRepository(mdb)
+	counterRepo := counter.NewRepository(mdb)
+	categoryRepo := catalog.NewCategoryRepository(mdb)
+	productRepo := catalog.NewProductRepository(mdb)
+	inventoryRepo := inventory.NewRepository(mdb)
 
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo, shopRepo, shopAssets} {
+	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo, shopRepo, shopAssets,
+		counterRepo, categoryRepo, productRepo, inventoryRepo} {
 		if err := r.EnsureIndexes(ictx); err != nil {
 			return nil, err
 		}
@@ -130,6 +140,15 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Shops: shopSvc, Staff: staffSvc, Users: userSvc, Members: membershipSvc, AuditLog: auditRepo, Audit: auditSvc,
 	})
 
+	// Inventory resolves products through the catalogue's repository; the
+	// catalogue changes stock only through the inventory service.
+	inventorySvc := inventory.NewService(inventory.Deps{
+		Repo: inventoryRepo, Products: productRepo, Users: userSvc, Audit: auditSvc, Logger: log,
+	})
+	catalogSvc := catalog.NewService(catalog.Deps{
+		Categories: categoryRepo, Products: productRepo, Stock: inventorySvc, Sequences: counterRepo, Shops: shopSvc, Audit: auditSvc,
+	})
+
 	authCfg := auth.DefaultConfig(cfg.Auth.JWTAccessSecret, cfg.Auth.JWTAccessSecretPrevious, cfg.Auth.OTPHMACSecret)
 	if opts.AuthConfig != nil {
 		opts.AuthConfig(&authCfg)
@@ -159,6 +178,8 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			platformsettings.NewHandler(platformSvc, validator, authn, superAdmin),
 			shophttp.NewHandler(shopSvc, validator, authn, tenant),
 			staff.NewHandler(staffSvc, validator, authn, tenant),
+			catalog.NewHandler(catalogSvc, validator, authn, tenant),
+			inventory.NewHandler(inventorySvc, authn, tenant),
 		},
 	})
 
@@ -166,6 +187,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		HTTP:  httpApp,
 		Users: userSvc, Memberships: membershipSvc, Invitations: invitationSvc, Auth: authSvc,
 		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
+		Catalog: catalogSvc, Inventory: inventorySvc,
 		AuthMiddleware: authMW,
 		TenantContext:  tenant,
 	}, nil
