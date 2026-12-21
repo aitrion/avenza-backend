@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AVENZA API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
     and the Flutter mobile apps.
@@ -60,6 +60,12 @@ tags:
     description: A shop's categories and products (prices, tax, SKU, barcode).
   - name: Inventory
     description: Stock-in, adjustments, the stock ledger, summary and low stock.
+  - name: Customers
+    description: A shop's own customers (phone lookup, purchase stats, khata balance, AVENZA account link).
+  - name: Bills
+    description: POS bills (server-calculated totals and GST, invoice numbers, idempotent create, cancel).
+  - name: Khata
+    description: Per-customer credit ledger (bill dues, manual debits, payments, reversals).
   - name: Marketplace
     description: Public marketplace data.
 
@@ -1992,6 +1998,595 @@ paths:
         "403": { $ref: "#/components/responses/ShopForbidden" }
         "404": { $ref: "#/components/responses/ShopNotFound" }
 
+  /shops/{shopId}/customers:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Customers]
+      operationId: listShopCustomers
+      summary: Search the shop's customers
+      description: |
+        `q` matches the name (case-insensitive substring) or, when it has at least 3 digits, the
+        phone digits. `hasBalance=true` keeps customers who owe the shop (`khataBalancePaise > 0`).
+      x-auth: user
+      x-permission: customer.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: hasBalance, in: query, schema: { type: boolean } }
+        - name: sort
+          in: query
+          description: Default `name` (case-insensitive).
+          schema: { type: string, enum: [name, -lastPurchaseAt, -khataBalance], default: name }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ShopCustomer" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    post:
+      tags: [Customers]
+      operationId: createShopCustomer
+      summary: Add a customer
+      description: |
+        The phone (10-digit Indian or E.164, stored E.164) is unique within the shop:
+        `409 phone_taken`. When a registered AVENZA user with a verified email has the same phone,
+        the record is linked to that account (`hasAvenzaAccount: true`, decision D12).
+      x-auth: user
+      x-permission: customer.create
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateShopCustomerRequest" }
+      responses:
+        "201":
+          description: The customer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopCustomerEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/PhoneTaken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/customers/lookup:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Customers]
+      operationId: lookupShopCustomer
+      summary: Find a customer by phone
+      description: For the POS. The phone is normalised like everywhere else (10-digit Indian or E.164).
+      x-auth: user
+      x-permission: customer.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: phone, in: query, required: true, schema: { type: string, maxLength: 20 } }
+      responses:
+        "200":
+          description: The customer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopCustomerEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/customers/{customerId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags: [Customers]
+      operationId: getShopCustomer
+      summary: Get a customer
+      x-auth: user
+      x-permission: customer.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The customer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopCustomerEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    patch:
+      tags: [Customers]
+      operationId: updateShopCustomer
+      summary: Edit a customer
+      description: |
+        Partial update. `null` or `""` clears an optional field; `name` can't be cleared. Changing
+        the phone re-links the record to the matching AVENZA account, or unlinks it (D12).
+      x-auth: user
+      x-permission: customer.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateShopCustomerRequest" }
+      responses:
+        "200":
+          description: The customer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ShopCustomerEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/PhoneTaken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/customers/{customerId}/bills:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags: [Bills]
+      operationId: listShopCustomerBills
+      summary: A customer's bills
+      description: Newest first. Without `bill.view_all` only bills the caller created are listed.
+      x-auth: user
+      x-permission: customer.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of bills.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/BillSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/bills/preview:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    post:
+      tags: [Bills]
+      operationId: previewBill
+      summary: Calculate a bill without saving it
+      description: |
+        The same body, rules and calculation as `POST /bills`, including permission checks,
+        `customer_required_for_due`, `product_inactive` and `insufficient_stock` against current
+        stock, but nothing is saved and stock is not changed. The result is a `Bill` with
+        `id: null` and `invoiceNumber: null`. No `Idempotency-Key` is needed.
+      x-auth: user
+      x-permission: bill.create
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateBillRequest" }
+      responses:
+        "200":
+          description: The calculated bill.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillEnvelope" }
+        "400": { $ref: "#/components/responses/BillRejected" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/BillForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/BillConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/bills:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Bills]
+      operationId: listBills
+      summary: Search the shop's bills
+      description: |
+        Needs `bill.view_own` or `bill.view_all`. **Without `bill.view_all` the server forces
+        `createdBy` to the caller** (employees only ever see their own bills). `q` matches the
+        invoice number or customer name (case-insensitive substring) or the customer's phone digits.
+        `from`/`to` filter `billDate` (inclusive, Asia/Kolkata). `summary` aggregates every
+        matching **completed** bill (cancelled bills are listed but never summed).
+      x-auth: user
+      x-permission: bill.view_own
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+        - { name: status, in: query, schema: { type: string, enum: [completed, cancelled] } }
+        - { name: paymentStatus, in: query, schema: { type: string, enum: [paid, partial, pending] } }
+        - { name: paymentMethod, in: query, schema: { type: string, enum: [cash, upi, card, other] } }
+        - name: createdBy
+          in: query
+          description: A user ID. Ignored (forced to the caller) without `bill.view_all`.
+          schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+        - { name: sort, in: query, schema: { type: string, enum: [-createdAt, -grandTotal], default: -createdAt } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of bills and the summary of all matching completed bills.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, summary]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/BillSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+                  summary: { $ref: "#/components/schemas/BillListSummary" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+    post:
+      tags: [Bills]
+      operationId: createBill
+      summary: Create a bill (final on creation)
+      description: |
+        One MongoDB transaction: the invoice number (`{prefix}/{FY}/{seq}`, a per-shop counter per
+        financial year April–March in Asia/Kolkata, by `billDate`), a new shop customer for a walk-in
+        customer with a phone when the caller has `customer.create`, a conditional stock decrement of
+        `quantity + freeQuantity` per line with `sale` movements, the bill, a khata `debit` for any
+        due, and the customer's stats. Any failure changes nothing (the invoice counter rolls back too,
+        so failed bills leave no gaps).
+
+        **Calculation (server only, integer paise):** line amount = `unitPricePaise × quantity`
+        (free quantity is not charged). A bill discount (`amount` in paise, or `percent` in basis
+        points, rounded half up) is spread over the lines in proportion to their amounts (floor),
+        with the remaining paise on the largest line. If the shop is GST-registered each line's tax
+        uses its product's `taxRateBps`: with `pricesIncludeTax` it is backed out
+        (`taxable = round(value × 10000 / (10000 + rate))`), otherwise added
+        (`tax = round(value × rate / 10000)`). CGST = SGST = tax / 2, an odd paisa going to CGST.
+        The grand total is rounded to the nearest rupee (50 paise rounds up); `roundOffPaise` is the
+        difference (−49…+50). Not registered: tax 0 and an empty `taxBreakdown`.
+
+        **Rules:** `unitPricePaise` defaults to the selling price; a different price or any discount
+        needs `bill.discount` (`403 forbidden`). `billDate` defaults to today; another date needs
+        `bill.view_all` (403) and can't be in the future (400). `paidPaise` 0…grand total sets
+        `payment.status` (`paid` / `partial` / `pending`); a due needs a shop customer
+        (`400 customer_required_for_due`): pass `{shopCustomerId}`, or a walk-in `{name, phone}`
+        while holding `customer.create` (an existing customer with that phone is reused). A walk-in
+        without a phone, or without `customer.create`, is kept as a snapshot only. Inactive
+        products: `409 product_inactive` (details `{productId}`); unknown products: 404 (details
+        `{productId}`); not enough stock: `409 insufficient_stock`.
+
+        **Idempotency:** `Idempotency-Key` is required and unique per shop. The same key with the
+        same body returns `201` and the stored bill (as it is now, e.g. later payments or a
+        cancellation show); the same key with a different body is `409 idempotency_key_reused`.
+      x-auth: user
+      x-permission: bill.create
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateBillRequest" }
+      responses:
+        "201":
+          description: The bill (also for an idempotent replay).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillEnvelope" }
+        "400": { $ref: "#/components/responses/BillRejected" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/BillForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/BillConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/bills/{billId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/BillId"
+    get:
+      tags: [Bills]
+      operationId: getBill
+      summary: Get a bill
+      description: Needs `bill.view_own` or `bill.view_all`. Without `bill.view_all`, another member's bill is `404`.
+      x-auth: user
+      x-permission: bill.view_own
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The bill.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/bills/{billId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/BillId"
+    post:
+      tags: [Bills]
+      operationId: cancelBill
+      summary: Cancel a bill
+      description: |
+        `completed → cancelled`, once (`409 invalid_state_transition` after that). One transaction:
+        the status change, `sale_reversal` movements returning `quantity + freeQuantity` of every line
+        to stock, a khata `reversal` of the bill's remaining due (payments already received stay
+        recorded) and the customer's stats. The bill's snapshots and payment are not changed.
+        Audited (`bill.cancelled`).
+      x-auth: user
+      x-permission: bill.cancel
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonRequest" }
+      responses:
+        "200":
+          description: The cancelled bill.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BillEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/khata:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Khata]
+      operationId: listKhataAccounts
+      summary: Khata accounts
+      description: |
+        Customers with at least one khata entry. `onlyPending=true` keeps balances > 0. `q` as for
+        customers. `summary` covers the whole shop (not just the page).
+      x-auth: user
+      x-permission: khata.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: onlyPending, in: query, schema: { type: boolean } }
+        - { name: sort, in: query, schema: { type: string, enum: [-balance, name, -lastEntryAt], default: -balance } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of accounts and the shop's totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, summary]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/KhataAccount" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+                  summary: { $ref: "#/components/schemas/KhataPendingSummary" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/khata/summary:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Khata]
+      operationId: getKhataSummary
+      summary: Khata totals
+      description: |
+        `collectedThisMonthPaise` is the sum of khata payments whose `entryDate` is in the current
+        month (Asia/Kolkata), minus reversals of payments dated this month. Payments taken at the
+        counter on bills are not included.
+      x-auth: user
+      x-permission: khata.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The totals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/KhataSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/customers/{customerId}/khata:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      tags: [Khata]
+      operationId: getCustomerKhata
+      summary: A customer's khata ledger
+      description: The account and one page of entries, newest first, each with the balance after it.
+      x-auth: user
+      x-permission: khata.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: The account and entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [account, entries]
+                    properties:
+                      account: { $ref: "#/components/schemas/KhataAccount" }
+                      entries:
+                        type: array
+                        items: { $ref: "#/components/schemas/KhataEntry" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/customers/{customerId}/khata/debits:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CustomerId"
+    post:
+      tags: [Khata]
+      operationId: addKhataDebit
+      summary: Record a manual credit sale
+      description: Raises the customer's balance. `entryDate` defaults to today and can't be in the future. Audited.
+      x-auth: user
+      x-permission: khata.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KhataDebitRequest" }
+      responses:
+        "201":
+          description: The debit entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KhataEntryEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/customers/{customerId}/khata/payments:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/CustomerId"
+    post:
+      tags: [Khata]
+      operationId: recordKhataPayment
+      summary: Record a payment
+      description: |
+        One transaction. With `billId` the whole amount goes to that bill (it must be the
+        customer's completed bill, and the amount can't exceed its due); without it the amount is
+        allocated to the customer's oldest unpaid bills first (by bill date), and any rest reduces
+        what is owed through manual debits. Each bill's `payment.paidPaise`, `duePaise` and `status`
+        are updated; `allocations` on the entry lists them. The amount can't exceed the customer's
+        balance: `409 amount_exceeds_balance`. Audited.
+      x-auth: user
+      x-permission: khata.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/KhataPaymentRequest" }
+      responses:
+        "201":
+          description: The payment entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KhataEntryEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/KhataConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/khata/entries/{entryId}/reverse:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/EntryId"
+    post:
+      tags: [Khata]
+      operationId: reverseKhataEntry
+      summary: Reverse a manual debit or a payment
+      description: |
+        Appends a `reversal` entry (`reversedEntryId`); entries are never edited or deleted. Each
+        entry can be reversed once. Reversing a payment re-opens the bill dues it paid. Bill debits
+        are reversed only by cancelling the bill; reversals and payments allocated to a cancelled bill
+        can't be reversed: `409 invalid_state_transition`. Audited.
+      x-auth: user
+      x-permission: khata.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonRequest" }
+      responses:
+        "201":
+          description: The reversal entry.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KhataEntryEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/InvalidStateTransition" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2046,8 +2641,11 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Client-generated unique key (UUID v4) for safely retrying create operations.
-      schema: { type: string, format: uuid }
+      description: |
+        Client-generated key for safely retrying a create, one per logical attempt and reused on
+        retries. A UUID v4 is recommended; the server accepts 1–128 visible ASCII characters.
+        Bills: unique per shop.
+      schema: { type: string, minLength: 1, maxLength: 128, examples: ["3f8a2c9e-6b1d-4f7a-9c2e-1d5b7a9e0c42"] }
     ShopId:
       name: shopId
       in: path
@@ -2069,6 +2667,23 @@ components:
       name: productId
       in: path
       required: true
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    CustomerId:
+      name: customerId
+      in: path
+      required: true
+      description: A shop customer's ID.
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    BillId:
+      name: billId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    EntryId:
+      name: entryId
+      in: path
+      required: true
+      description: A khata entry's ID.
       schema: { type: string, pattern: "^[0-9a-f]{24}$" }
     Page:
       name: page
@@ -2963,6 +3578,419 @@ components:
         outOfStockCount: { type: integer, description: "Active products with nothing available." }
         stockValuePaise: { type: [integer, "null"], format: int64, description: "Null without catalog.cost.view." }
 
+    ShopCustomer:
+      type: object
+      required: [id, name, phone, email, address, gstin, notes, hasAvenzaAccount, stats, khataBalancePaise, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        phone: { type: [string, "null"], description: "E.164, e.g. +919876543210." }
+        email: { type: [string, "null"] }
+        address: { type: [string, "null"] }
+        gstin: { type: [string, "null"] }
+        notes: { type: [string, "null"] }
+        hasAvenzaAccount:
+          type: boolean
+          description: Linked to a registered user with a verified email and the same phone (D12).
+        stats:
+          type: object
+          required: [billCount, totalBilledPaise, lastPurchaseAt]
+          description: Completed bills only (a cancellation takes its bill back out).
+          properties:
+            billCount: { type: integer }
+            totalBilledPaise: { type: integer, format: int64 }
+            lastPurchaseAt: { type: [string, "null"], format: date-time }
+        khataBalancePaise: { type: integer, format: int64, description: "> 0 = the customer owes the shop; < 0 = advance." }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    ShopCustomerEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/ShopCustomer" }
+
+    CreateShopCustomerRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        phone: { type: string, maxLength: 20, description: "10-digit Indian mobile or E.164." }
+        email: { type: string, format: email, maxLength: 254 }
+        address: { type: string, maxLength: 300 }
+        gstin: { type: string, pattern: "^[0-9A-Za-z]{15}$" }
+        notes: { type: string, maxLength: 500 }
+
+    UpdateShopCustomerRequest:
+      type: object
+      description: Partial. `null` or `""` clears an optional field.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        phone: { type: [string, "null"], maxLength: 20 }
+        email: { type: [string, "null"], maxLength: 254 }
+        address: { type: [string, "null"], maxLength: 300 }
+        gstin: { type: [string, "null"] }
+        notes: { type: [string, "null"], maxLength: 500 }
+
+    BillActor:
+      type: object
+      required: [userId, name]
+      properties:
+        userId: { type: string }
+        name: { type: string }
+
+    BillCustomer:
+      type: object
+      required: [shopCustomerId, name, phone, address, gstin]
+      description: Snapshot at bill time. `shopCustomerId` is null for a walk-in kept as a snapshot only.
+      properties:
+        shopCustomerId: { type: [string, "null"] }
+        name: { type: string, description: "\"Walk-in customer\" when the bill has no customer." }
+        phone: { type: [string, "null"] }
+        address: { type: [string, "null"] }
+        gstin: { type: [string, "null"] }
+
+    BillItem:
+      type: object
+      required: [productId, name, sku, hsnCode, unit, batchNo, expiryDate, quantity, freeQuantity, unitPricePaise, mrpPaise,
+                 discountPaise, taxRateBps, taxablePaise, taxPaise, cgstPaise, sgstPaise, totalPaise]
+      description: |
+        Immutable snapshot. `discountPaise` is the line's share of the bill discount;
+        `taxablePaise + taxPaise = totalPaise`. Additive: `barcode`, `packSize`, `listPricePaise`
+        (the selling price at bill time; differs from `unitPricePaise` when the price was overridden).
+      properties:
+        productId: { type: string }
+        name: { type: string }
+        sku: { type: string }
+        hsnCode: { type: [string, "null"] }
+        unit: { type: string }
+        batchNo: { type: [string, "null"] }
+        expiryDate: { type: [string, "null"], description: "YYYY-MM" }
+        quantity: { type: integer, minimum: 1 }
+        freeQuantity: { type: integer, minimum: 0 }
+        unitPricePaise: { type: integer, format: int64 }
+        mrpPaise: { type: [integer, "null"], format: int64 }
+        discountPaise: { type: integer, format: int64 }
+        taxRateBps: { type: integer }
+        taxablePaise: { type: integer, format: int64 }
+        taxPaise: { type: integer, format: int64 }
+        cgstPaise: { type: integer, format: int64 }
+        sgstPaise: { type: integer, format: int64 }
+        totalPaise: { type: integer, format: int64 }
+        barcode: { type: [string, "null"] }
+        packSize: { type: [string, "null"] }
+        listPricePaise: { type: integer, format: int64 }
+
+    BillTotals:
+      type: object
+      required: [subtotalPaise, discountPaise, taxablePaise, taxPaise, cgstPaise, sgstPaise, roundOffPaise, grandTotalPaise]
+      properties:
+        subtotalPaise: { type: integer, format: int64, description: "Sum of unit price × quantity." }
+        discountPaise: { type: integer, format: int64 }
+        taxablePaise: { type: integer, format: int64 }
+        taxPaise: { type: integer, format: int64 }
+        cgstPaise: { type: integer, format: int64 }
+        sgstPaise: { type: integer, format: int64 }
+        roundOffPaise: { type: integer, minimum: -49, maximum: 50 }
+        grandTotalPaise: { type: integer, format: int64, description: "A whole number of rupees." }
+
+    TaxBreakdownRow:
+      type: object
+      required: [rateBps, taxablePaise, cgstPaise, sgstPaise, taxPaise]
+      properties:
+        rateBps: { type: integer }
+        taxablePaise: { type: integer, format: int64 }
+        cgstPaise: { type: integer, format: int64 }
+        sgstPaise: { type: integer, format: int64 }
+        taxPaise: { type: integer, format: int64 }
+
+    BillPayment:
+      type: object
+      required: [method, paidPaise, duePaise, status, reference]
+      description: |
+        `paidPaise`/`duePaise`/`status` change when khata payments are allocated to the bill (or
+        such a payment is reversed). `paidAtBillPaise` (additive) is what was paid at the counter.
+      properties:
+        method: { type: string, enum: [cash, upi, card, other] }
+        paidPaise: { type: integer, format: int64 }
+        duePaise: { type: integer, format: int64 }
+        status: { type: string, enum: [paid, partial, pending] }
+        reference: { type: [string, "null"], maxLength: 64 }
+        paidAtBillPaise: { type: integer, format: int64 }
+
+    Seller:
+      type: object
+      required: [name, address, phone, email, gstin, invoice, payment]
+      description: The shop at bill time (snapshot).
+      properties:
+        name: { type: string }
+        address: { $ref: "#/components/schemas/Address" }
+        phone: { type: [string, "null"] }
+        email: { type: [string, "null"] }
+        gstin: { type: [string, "null"] }
+        invoice:
+          type: object
+          required: [footerNote, termsText, showGstBreakup]
+          properties:
+            footerNote: { type: [string, "null"] }
+            termsText: { type: [string, "null"] }
+            showGstBreakup: { type: boolean }
+        payment:
+          type: object
+          required: [upiId, upiName, hasQrImage, qrImageUrl, bank]
+          description: |
+            Additive (M2 addendum): how customers can pay the shop, for printing on the invoice.
+            `qrImageUrl` is the shop-scoped QR image route (`shop.view`), set when the shop had a QR
+            image at bill time.
+          properties:
+            upiId: { type: [string, "null"] }
+            upiName: { type: [string, "null"] }
+            hasQrImage: { type: boolean }
+            qrImageUrl: { type: [string, "null"] }
+            bank:
+              type: [object, "null"]
+              required: [accountName, accountNumber, ifsc, bankName, branch]
+              properties:
+                accountName: { type: string }
+                accountNumber: { type: string }
+                ifsc: { type: string }
+                bankName: { type: string }
+                branch: { type: [string, "null"] }
+
+    Bill:
+      type: object
+      required: [id, invoiceNumber, financialYear, billDate, status, customer, items, totals, taxBreakdown, discount, payment,
+                 seller, createdBy, notes, cancelledBy, cancelReason, cancelledAt, orderId, createdAt]
+      properties:
+        id: { type: [string, "null"], description: "Null only in a preview." }
+        invoiceNumber:
+          type: [string, "null"]
+          description: '"{prefix}/{FY}/{seq, 5+ digits}", e.g. INV/2026-27/00042. Null only in a preview.'
+        financialYear: { type: string, examples: ["2026-27"] }
+        billDate: { type: string, format: date }
+        status: { type: string, enum: [completed, cancelled] }
+        customer: { $ref: "#/components/schemas/BillCustomer" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BillItem" }
+        totals: { $ref: "#/components/schemas/BillTotals" }
+        taxBreakdown:
+          type: array
+          description: One row per GST rate, ascending. Empty when the shop is not GST-registered.
+          items: { $ref: "#/components/schemas/TaxBreakdownRow" }
+        discount:
+          type: [object, "null"]
+          required: [type, value]
+          properties:
+            type: { type: string, enum: [amount, percent] }
+            value: { type: integer, format: int64, description: "Paise, or basis points for percent." }
+        payment: { $ref: "#/components/schemas/BillPayment" }
+        seller: { $ref: "#/components/schemas/Seller" }
+        createdBy: { $ref: "#/components/schemas/BillActor" }
+        notes: { type: [string, "null"] }
+        cancelledBy:
+          oneOf:
+            - { $ref: "#/components/schemas/BillActor" }
+            - { type: "null" }
+        cancelReason: { type: [string, "null"] }
+        cancelledAt: { type: [string, "null"], format: date-time }
+        orderId: { type: [string, "null"], description: "Set when the bill completes an online order (M6)." }
+        createdAt: { type: string, format: date-time }
+        gstRegistered: { type: boolean, description: "Additive: the tax mode used." }
+        pricesIncludeTax: { type: boolean, description: "Additive: the tax mode used." }
+
+    BillEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Bill" }
+
+    BillSummary:
+      type: object
+      required: [id, invoiceNumber, billDate, status, customer, itemCount, grandTotalPaise, payment, createdBy, createdAt]
+      properties:
+        id: { type: string }
+        invoiceNumber: { type: string }
+        billDate: { type: string, format: date }
+        status: { type: string, enum: [completed, cancelled] }
+        customer:
+          type: object
+          required: [name, phone]
+          properties:
+            name: { type: string }
+            phone: { type: [string, "null"] }
+        itemCount: { type: integer }
+        grandTotalPaise: { type: integer, format: int64 }
+        payment:
+          type: object
+          required: [method, paidPaise, duePaise, status]
+          properties:
+            method: { type: string, enum: [cash, upi, card, other] }
+            paidPaise: { type: integer, format: int64 }
+            duePaise: { type: integer, format: int64 }
+            status: { type: string, enum: [paid, partial, pending] }
+        createdBy: { $ref: "#/components/schemas/BillActor" }
+        createdAt: { type: string, format: date-time }
+        shopCustomerId: { type: [string, "null"], description: Additive. }
+
+    BillListSummary:
+      type: object
+      required: [count, grandTotalPaise, paidPaise, duePaise]
+      description: Every matching completed bill (cancelled bills excluded), not just the page.
+      properties:
+        count: { type: integer }
+        grandTotalPaise: { type: integer, format: int64 }
+        paidPaise: { type: integer, format: int64 }
+        duePaise: { type: integer, format: int64 }
+
+    CreateBillRequest:
+      type: object
+      required: [items, payment]
+      properties:
+        customer:
+          description: An existing shop customer, or a walk-in customer. Omit for an anonymous walk-in.
+          oneOf:
+            - type: object
+              required: [shopCustomerId]
+              properties:
+                shopCustomerId: { type: string, pattern: "^[0-9a-f]{24}$" }
+            - type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                phone: { type: string, maxLength: 20 }
+                address: { type: string, maxLength: 300 }
+                gstin: { type: string }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          description: One line per product (a product may appear once).
+          items:
+            type: object
+            required: [productId, quantity]
+            properties:
+              productId: { type: string, pattern: "^[0-9a-f]{24}$" }
+              quantity: { type: integer, minimum: 1, maximum: 1000000 }
+              freeQuantity: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+              unitPricePaise:
+                type: integer
+                minimum: 0
+                maximum: 1000000000
+                description: Defaults to the selling price; a different price needs `bill.discount`.
+        discount:
+          type: object
+          required: [type, value]
+          description: Needs `bill.discount` (a value of 0 is no discount).
+          properties:
+            type: { type: string, enum: [amount, percent] }
+            value: { type: integer, minimum: 0, description: "Paise (≤ subtotal), or basis points ≤ 10000." }
+        payment:
+          type: object
+          required: [method, paidPaise]
+          properties:
+            method: { type: string, enum: [cash, upi, card, other] }
+            paidPaise: { type: integer, minimum: 0, description: "At most the grand total." }
+            reference: { type: string, maxLength: 64 }
+        billDate: { type: string, format: date, description: "Defaults to today (Asia/Kolkata). Another date needs bill.view_all; never in the future." }
+        notes: { type: string, maxLength: 500 }
+
+    ReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+
+    KhataAccount:
+      type: object
+      required: [shopCustomerId, customerName, phone, balancePaise, totalDebitPaise, totalPaidPaise, lastEntryAt]
+      description: "`balancePaise = totalDebitPaise − totalPaidPaise` (reversals reduce the total they undo)."
+      properties:
+        shopCustomerId: { type: string }
+        customerName: { type: string }
+        phone: { type: [string, "null"] }
+        balancePaise: { type: integer, format: int64 }
+        totalDebitPaise: { type: integer, format: int64 }
+        totalPaidPaise: { type: integer, format: int64 }
+        lastEntryAt: { type: [string, "null"], format: date-time }
+
+    KhataEntry:
+      type: object
+      required: [id, shopCustomerId, type, amountPaise, method, billId, invoiceNumber, note, entryDate, createdBy,
+                 balanceAfterPaise, reversedEntryId, createdAt]
+      description: |
+        `debit` (bill due when `billId` is set, else a manual credit sale), `payment`, or `reversal`
+        (of `reversedEntryId`; also written for the remaining due when a bill is cancelled).
+        Additive: `allocations` (the bills a payment was applied to; copied onto its reversal) and
+        `reversedByEntryId` (set on an entry that has been reversed).
+      properties:
+        id: { type: string }
+        shopCustomerId: { type: string }
+        type: { type: string, enum: [debit, payment, reversal] }
+        amountPaise: { type: integer, format: int64, minimum: 1 }
+        method: { type: [string, "null"], enum: [cash, upi, card, other, null] }
+        billId: { type: [string, "null"] }
+        invoiceNumber: { type: [string, "null"] }
+        note: { type: [string, "null"] }
+        entryDate: { type: string, format: date }
+        createdBy:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string }
+        balanceAfterPaise: { type: integer, format: int64 }
+        reversedEntryId: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        allocations:
+          type: array
+          items:
+            type: object
+            required: [billId, invoiceNumber, amountPaise]
+            properties:
+              billId: { type: string }
+              invoiceNumber: { type: string }
+              amountPaise: { type: integer, format: int64 }
+        reversedByEntryId: { type: [string, "null"] }
+
+    KhataEntryEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/KhataEntry" }
+
+    KhataPendingSummary:
+      type: object
+      required: [totalPendingPaise, customersWithDue]
+      properties:
+        totalPendingPaise: { type: integer, format: int64, description: "Sum of positive balances." }
+        customersWithDue: { type: integer }
+
+    KhataSummary:
+      type: object
+      required: [totalPendingPaise, customersWithDue, collectedThisMonthPaise]
+      properties:
+        totalPendingPaise: { type: integer, format: int64 }
+        customersWithDue: { type: integer }
+        collectedThisMonthPaise: { type: integer, format: int64 }
+
+    KhataDebitRequest:
+      type: object
+      required: [amountPaise, note]
+      properties:
+        amountPaise: { type: integer, minimum: 1, maximum: 1000000000 }
+        note: { type: string, minLength: 1, maxLength: 500 }
+        entryDate: { type: string, format: date, description: "Defaults to today; never in the future." }
+
+    KhataPaymentRequest:
+      type: object
+      required: [amountPaise, method]
+      properties:
+        amountPaise: { type: integer, minimum: 1, maximum: 1000000000 }
+        method: { type: string, enum: [cash, upi, card, other] }
+        note: { type: string, maxLength: 500 }
+        entryDate: { type: string, format: date, description: "Defaults to today; never in the future." }
+        billId: { type: string, pattern: "^[0-9a-f]{24}$", description: "Allocate the whole amount to this bill." }
+
     InsufficientStockDetails:
       type: object
       required: [productId, available, reserved, requested]
@@ -3012,6 +4040,9 @@ components:
         Catalogue and inventory: `sku_taken` 409, `barcode_taken` 409, `category_name_taken` 409
         (details: `[{field, rule: "unique", message}]`), `insufficient_stock` 409 (details:
         InsufficientStockDetails).
+        Bills and khata: `idempotency_key_reused` 409, `product_inactive` 409 (details
+        `{productId}`), `customer_required_for_due` 400, `amount_exceeds_balance` 409,
+        `phone_taken` 409 (a shop customer with this phone exists).
         New codes may be added; treat unknown codes by HTTP status.
       enum:
         - bad_request
@@ -3043,6 +4074,10 @@ components:
         - barcode_taken
         - category_name_taken
         - insufficient_stock
+        - idempotency_key_reused
+        - product_inactive
+        - customer_required_for_due
+        - amount_exceeds_balance
 
     FieldError:
       type: object
@@ -3103,6 +4138,41 @@ components:
               code: insufficient_stock
               message: Not enough stock is available.
               details: { productId: 6762a1f0c2a4b5e8d9f01234, available: 2, reserved: 0, requested: 5 }
+    PhoneTaken:
+      description: "`phone_taken`: another customer of this shop has this phone (details name `phone`)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BillRejected:
+      description: |
+        `validation_failed` (field errors in `details`, e.g. `payment.paidPaise` above the total,
+        `discount.value` above the subtotal, `billDate` in the future, a missing `Idempotency-Key`),
+        `bad_request`, or `customer_required_for_due` (a due without a shop customer).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BillForbidden:
+      description: |
+        `forbidden` (no `bill.create`; a discount or price override without `bill.discount`;
+        another bill date without `bill.view_all`), `shop_inactive` or `shop_expired`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    BillConflict:
+      description: |
+        `insufficient_stock` (details InsufficientStockDetails), `product_inactive`
+        (details `{productId}`), `idempotency_key_reused`, or `conflict` (a concurrent change;
+        retry with the same key).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    KhataConflict:
+      description: |
+        `amount_exceeds_balance` (more than the customer owes, or than the named bill's due) or
+        `invalid_state_transition` (the named bill is cancelled).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
     Session:
       description: |
         Signed in. Web clients also receive the rotated refresh token in the `avenza_rt` cookie;
