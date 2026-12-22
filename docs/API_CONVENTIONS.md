@@ -69,6 +69,8 @@ In non-production environments the running API serves Swagger UI at `/api/v1/doc
 
 ## Response format
 
+Every response is JSON in the envelopes below, with one exception: report downloads (`GET /shops/{shopId}/reports/*?format=csv`, M5) return `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="avenza-{report}-{from}-to-{to}.csv"` (exposed through CORS). Errors on those requests are still the JSON error envelope.
+
 Success:
 
 ```json

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AVENZA API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
     and the Flutter mobile apps.
@@ -66,6 +66,21 @@ tags:
     description: POS bills (server-calculated totals and GST, invoice numbers, idempotent create, cancel).
   - name: Khata
     description: Per-customer credit ledger (bill dues, manual debits, payments, reversals).
+  - name: Reports
+    description: |
+      Owner dashboard, the caller's own dashboard and owner reports (`report.view`). Sales count
+      completed bills only, by `billDate` in Asia/Kolkata. "Collected" means money received in the
+      period: the amount paid at bill time (`payment.paidAtBillPaise`) on completed bills dated in
+      the period, plus khata payments dated in it, less reversals of payments dated in it.
+
+      **CSV** (`?format=csv`): `text/csv; charset=utf-8` with a UTF-8 byte-order mark, a header row,
+      comma-separated, RFC 4180 quoting, CRLF line endings, and a final `Total` row where the report
+      has totals. Money columns are rupees with two decimals (`409.00`), never paise and never a
+      currency sign; counts are integers; GST rates are percentages (`18.00`); null values are empty
+      cells. Text cells (names, SKUs, phones, categories) starting with `=`, `+`, `-`, `@`, tab or
+      carriage return are prefixed with `'`. `Content-Disposition: attachment;
+      filename="avenza-{report}-{from}-to-{to}.csv"` (exposed to browsers through CORS). Fetch it with
+      the Bearer token and save the blob; don't parse it.
   - name: Marketplace
     description: Public marketplace data.
 
@@ -2603,6 +2618,394 @@ paths:
         "409": { $ref: "#/components/responses/InvalidStateTransition" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
 
+  /shops/{shopId}/dashboard:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getShopDashboard
+      summary: Owner dashboard
+      description: |
+        Sales count **completed** bills only (cancelled excluded), by `billDate` in Asia/Kolkata.
+        `week` is Monday–Sunday of the current week; `lastMonthToDate` is the previous month from
+        its 1st to the same day of the month as today (clamped to that month's length).
+        `today.collectedPaise` is money received today: the amount paid **at bill time**
+        (`payment.paidAtBillPaise`) on today's completed bills, plus khata `payment` entries dated
+        today, minus `reversal`s of payments dated today. `stock` matches `GET /inventory/summary`
+        (`products` counts all products; low/out counts active ones). `lowStock` (≤5) is low or
+        out-of-stock active products, out of stock first. `recentBills` is the 8 newest bills of
+        any status. `daily` is the last 30 days including today, oldest first, zero days included.
+        `topProducts` (by sales, `quantity` excludes free units) and `topCustomers` (bills with a
+        shop customer) cover this month. `orders` is all zeros and `recentOrders` is `[]` until M6.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The dashboard.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ShopDashboard" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/dashboard/me:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getMyShopDashboard
+      summary: The caller's own dashboard (employee view)
+      description: |
+        Only the caller's own bills (`createdBy` = caller), for any member with `bill.create`
+        (the owner may call it too). `today` and `month` count completed bills by `billDate`
+        (Asia/Kolkata); `recentBills` is the caller's 8 newest bills of any status; `daily` is the
+        last 14 days including today, oldest first, zero days included.
+      x-auth: user
+      x-permission: bill.create
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The caller's dashboard.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MyShopDashboard" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/sales:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getSalesReport
+      summary: Sales by day or month
+      description: |
+        Completed bills dated in the range, one row per day (`period` `YYYY-MM-DD`) or month
+        (`YYYY-MM`), **zero periods included**. `grossPaise` = subtotal before discount,
+        `discountPaise`, `taxPaise`, `netPaise` = grand total (incl. round-off). `paidPaise`/`duePaise`
+        are those bills' **current** paid/due (they include later khata payments).
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-sales-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - name: groupBy
+          in: query
+          schema: { type: string, enum: [day, month], default: day }
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-sales-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/SalesReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/products:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getProductsReport
+      summary: Sales by product
+      description: |
+        Each product on completed bills dated in the range, highest `salesPaise` first. `name`, `sku`
+        and `categoryName` are the product's current ones (the newest bill's snapshot for a product
+        no longer in the catalogue). `quantity` excludes `freeQuantity`. `salesPaise` is the sum of
+        line totals (incl. GST, before the bill's round-off); `taxPaise` the lines' GST.
+        `costPaise` = (quantity + freeQuantity) × the purchase price recorded on each bill line (the
+        product's current purchase price for lines from before bills recorded it); null when unknown.
+        `profitPaise` = salesPaise − taxPaise − costPaise. Both are null without `catalog.cost.view`;
+        rows with a null cost are left out of the cost and profit totals.
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-products-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-products-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ProductsReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/employees:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getEmployeesReport
+      summary: Sales by employee
+      description: |
+        Each member (owner included) with bills dated in the range: `billCount` and `salesPaise`
+        (grand totals) of completed bills, `avgBillPaise` = salesPaise / billCount rounded half up
+        (0 without bills), and `cancelledCount` of cancelled bills dated in the range. Highest sales
+        first. `name` is the newest bill's snapshot.
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-employees-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-employees-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/EmployeesReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/payments:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getPaymentsReport
+      summary: Payments and collections
+      description: |
+        Money received in the range. `byMethod` (always cash, upi, card, other): completed bills dated
+        in the range per payment method with the amount paid **at bill time**
+        (`payment.paidAtBillPaise`, never the current `paidPaise`). `khataCollections` (always the
+        four methods): khata `payment` entries dated in the range minus `reversal`s of payments dated
+        in the range, by method. Totals: `billedPaise` (grand totals), `collectedAtBillPaise`,
+        `khataCollectedPaise`, and `outstandingCreatedPaise` = billed − collected at bill time (the
+        dues those bills created; manual khata debits are not included).
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-payments-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-payments-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PaymentsReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/tax:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getTaxReport
+      summary: GST rate-wise summary
+      description: |
+        The tax breakdown of completed bills dated in the range, one row per GST rate (basis points),
+        lowest first. Bills of a shop that is not GST-registered have no breakdown and add no rows.
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-tax-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-tax-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/TaxReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/inventory:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getInventoryReport
+      summary: Stock and movement
+      description: |
+        Every product (active and inactive, by name) with its current stock and `state`, and units in
+        and out from stock movements created in the range (Asia/Kolkata days): a movement's change to
+        units on hand (available + reserved) counts as `inQuantity` when positive and `outQuantity`
+        when negative, so order reservations and releases are neither. `stockValuePaise` = units on
+        hand × purchase price. Totals match `GET /inventory/summary`: `products`, `totalUnits` (on
+        hand) and `stockValuePaise` over all products; `lowStockCount`/`outOfStockCount` over active
+        products. `purchasePricePaise` and `stockValuePaise` are null without `catalog.cost.view` (and
+        a row's are null when the product has no purchase price; it then counts as 0 in the total).
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-inventory-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-inventory-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/InventoryReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/reports/khata:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Reports]
+      operationId: getKhataReport
+      summary: Pending khata
+      description: |
+        **As of now; the range is ignored** (it is validated, and `from`/`to` in the response and the
+        CSV filename are today). Every customer with a positive balance, largest first:
+        `lastPaymentAt` is when their newest payment entry that was not reversed was recorded;
+        `oldestDueDate` is the bill date of their oldest completed bill that still has a due (null
+        when the balance comes only from manual khata debits).
+
+        Owner only (`report.view`). `?format=csv` downloads the same data as `text/csv`
+        (see the Reports tag) named `avenza-khata-{from}-to-{to}.csv`.
+      x-auth: user
+      x-permission: report.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ReportFrom"
+        - $ref: "#/components/parameters/ReportTo"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report (JSON), or the CSV download with `format=csv`.
+          headers:
+            Content-Disposition:
+              description: 'Only with `format=csv`: `attachment; filename="avenza-khata-{from}-to-{to}.csv"`.'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/KhataReport" }
+            text/csv:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2708,6 +3111,25 @@ components:
       required: true
       description: A khata entry's ID.
       schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    ReportFrom:
+      name: from
+      in: query
+      description: |
+        First day (`YYYY-MM-DD`, Asia/Kolkata, inclusive). Default: the first day of `to`'s month,
+        or of the current month when both are omitted. Invalid → `400 validation_failed` on `from`.
+      schema: { type: string, format: date }
+    ReportTo:
+      name: to
+      in: query
+      description: |
+        Last day (inclusive). Default: the last day of `from`'s month, or of the current month.
+        Invalid, before `from`, or a range over 366 days → `400 validation_failed` on `to`.
+      schema: { type: string, format: date }
+    ReportFormat:
+      name: format
+      in: query
+      description: "`csv` returns `text/csv` as a download instead of JSON. Anything else → 400 on `format`."
+      schema: { type: string, enum: [json, csv], default: json }
     Page:
       name: page
       in: query
@@ -4017,6 +4439,354 @@ components:
         note: { type: string, maxLength: 500 }
         entryDate: { type: string, format: date, description: "Defaults to today; never in the future." }
         billId: { type: string, pattern: "^[0-9a-f]{24}$", description: "Allocate the whole amount to this bill." }
+
+    ReportRange:
+      type: object
+      required: [from, to]
+      description: The resolved range (additive to the M5 contract; shows which range a default covered).
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+
+    SalesCount:
+      type: object
+      required: [salesPaise, billCount]
+      properties:
+        salesPaise: { type: integer, format: int64 }
+        billCount: { type: integer, format: int64 }
+
+    DailySales:
+      type: object
+      required: [date, salesPaise, billCount]
+      properties:
+        date: { type: string, format: date }
+        salesPaise: { type: integer, format: int64 }
+        billCount: { type: integer, format: int64 }
+
+    ShopDashboard:
+      type: object
+      required: [today, yesterday, week, month, lastMonthToDate, allTime, customers, khata, stock, lowStock,
+                 recentBills, orders, recentOrders, daily, topProducts, topCustomers]
+      properties:
+        today:
+          type: object
+          required: [salesPaise, billCount, collectedPaise]
+          properties:
+            salesPaise: { type: integer, format: int64 }
+            billCount: { type: integer, format: int64 }
+            collectedPaise: { type: integer, format: int64 }
+        yesterday:
+          type: object
+          required: [salesPaise]
+          properties:
+            salesPaise: { type: integer, format: int64 }
+        week: { $ref: "#/components/schemas/SalesCount" }
+        month: { $ref: "#/components/schemas/SalesCount" }
+        lastMonthToDate:
+          type: object
+          required: [salesPaise]
+          properties:
+            salesPaise: { type: integer, format: int64 }
+        allTime: { $ref: "#/components/schemas/SalesCount" }
+        customers:
+          type: object
+          required: [total, newThisMonth]
+          properties:
+            total: { type: integer, format: int64 }
+            newThisMonth: { type: integer, format: int64 }
+        khata: { $ref: "#/components/schemas/KhataPendingSummary" }
+        stock:
+          type: object
+          required: [products, totalUnits, lowStockCount, outOfStockCount]
+          properties:
+            products: { type: integer, format: int64 }
+            totalUnits: { type: integer, format: int64 }
+            lowStockCount: { type: integer, format: int64 }
+            outOfStockCount: { type: integer, format: int64 }
+        lowStock:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [productId, name, available, lowStockThreshold]
+            properties:
+              productId: { type: string }
+              name: { type: string }
+              available: { type: integer, format: int64 }
+              lowStockThreshold: { type: integer, format: int64 }
+        recentBills:
+          type: array
+          maxItems: 8
+          items: { $ref: "#/components/schemas/BillSummary" }
+        orders:
+          type: object
+          description: Open online orders by status (all zeros until M6).
+          required: [placed, accepted, preparing, ready]
+          properties:
+            placed: { type: integer, format: int64 }
+            accepted: { type: integer, format: int64 }
+            preparing: { type: integer, format: int64 }
+            ready: { type: integer, format: int64 }
+        recentOrders:
+          type: array
+          description: Empty until M6.
+          items:
+            type: object
+            required: [id, orderNumber, customerName, status, grandTotalPaise, createdAt]
+            properties:
+              id: { type: string }
+              orderNumber: { type: string }
+              customerName: { type: string }
+              status: { type: string }
+              grandTotalPaise: { type: integer, format: int64 }
+              createdAt: { type: string, format: date-time }
+        daily:
+          type: array
+          minItems: 30
+          maxItems: 30
+          items: { $ref: "#/components/schemas/DailySales" }
+        topProducts:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [productId, name, quantity, salesPaise]
+            properties:
+              productId: { type: string }
+              name: { type: string }
+              quantity: { type: integer, format: int64 }
+              salesPaise: { type: integer, format: int64 }
+        topCustomers:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [shopCustomerId, name, phone, billCount, salesPaise]
+            properties:
+              shopCustomerId: { type: string }
+              name: { type: string }
+              phone: { type: [string, "null"] }
+              billCount: { type: integer, format: int64 }
+              salesPaise: { type: integer, format: int64 }
+
+    MyShopDashboard:
+      type: object
+      required: [today, month, recentBills, daily]
+      properties:
+        today: { $ref: "#/components/schemas/SalesCount" }
+        month: { $ref: "#/components/schemas/SalesCount" }
+        recentBills:
+          type: array
+          maxItems: 8
+          items: { $ref: "#/components/schemas/BillSummary" }
+        daily:
+          type: array
+          minItems: 14
+          maxItems: 14
+          items: { $ref: "#/components/schemas/DailySales" }
+
+    SalesReportTotals:
+      type: object
+      required: [billCount, grossPaise, discountPaise, taxPaise, netPaise, paidPaise, duePaise]
+      properties:
+        billCount: { type: integer, format: int64 }
+        grossPaise: { type: integer, format: int64 }
+        discountPaise: { type: integer, format: int64 }
+        taxPaise: { type: integer, format: int64 }
+        netPaise: { type: integer, format: int64 }
+        paidPaise: { type: integer, format: int64 }
+        duePaise: { type: integer, format: int64 }
+
+    SalesReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [groupBy, rows, totals]
+          properties:
+            groupBy: { type: string, enum: [day, month], description: Additive. }
+            rows:
+              type: array
+              items:
+                allOf:
+                  - type: object
+                    required: [period]
+                    properties:
+                      period: { type: string, description: "`YYYY-MM-DD` (day) or `YYYY-MM` (month)." }
+                  - $ref: "#/components/schemas/SalesReportTotals"
+            totals: { $ref: "#/components/schemas/SalesReportTotals" }
+
+    ProductsReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [rows, totals]
+          properties:
+            rows:
+              type: array
+              items:
+                type: object
+                required: [productId, name, sku, categoryName, quantity, freeQuantity, salesPaise, taxPaise, costPaise, profitPaise]
+                properties:
+                  productId: { type: string }
+                  name: { type: string }
+                  sku: { type: string }
+                  categoryName: { type: [string, "null"] }
+                  quantity: { type: integer, format: int64 }
+                  freeQuantity: { type: integer, format: int64 }
+                  salesPaise: { type: integer, format: int64 }
+                  taxPaise: { type: integer, format: int64 }
+                  costPaise: { type: [integer, "null"], format: int64 }
+                  profitPaise: { type: [integer, "null"], format: int64 }
+            totals:
+              type: object
+              required: [quantity, freeQuantity, salesPaise, taxPaise, costPaise, profitPaise]
+              properties:
+                quantity: { type: integer, format: int64 }
+                freeQuantity: { type: integer, format: int64 }
+                salesPaise: { type: integer, format: int64 }
+                taxPaise: { type: integer, format: int64 }
+                costPaise: { type: [integer, "null"], format: int64 }
+                profitPaise: { type: [integer, "null"], format: int64 }
+
+    EmployeesReportTotals:
+      type: object
+      required: [billCount, salesPaise, avgBillPaise, cancelledCount]
+      properties:
+        billCount: { type: integer, format: int64 }
+        salesPaise: { type: integer, format: int64 }
+        avgBillPaise: { type: integer, format: int64 }
+        cancelledCount: { type: integer, format: int64 }
+
+    EmployeesReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [rows, totals]
+          properties:
+            rows:
+              type: array
+              items:
+                allOf:
+                  - type: object
+                    required: [userId, name]
+                    properties:
+                      userId: { type: string }
+                      name: { type: string }
+                  - $ref: "#/components/schemas/EmployeesReportTotals"
+            totals: { $ref: "#/components/schemas/EmployeesReportTotals" }
+
+    PaymentsReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [byMethod, khataCollections, totals]
+          properties:
+            byMethod:
+              type: array
+              items:
+                type: object
+                required: [method, billCount, collectedAtBillPaise]
+                properties:
+                  method: { type: string, enum: [cash, upi, card, other] }
+                  billCount: { type: integer, format: int64 }
+                  collectedAtBillPaise: { type: integer, format: int64 }
+            khataCollections:
+              type: array
+              items:
+                type: object
+                required: [method, amountPaise]
+                properties:
+                  method: { type: string, enum: [cash, upi, card, other] }
+                  amountPaise: { type: integer, format: int64 }
+            totals:
+              type: object
+              required: [billedPaise, collectedAtBillPaise, khataCollectedPaise, outstandingCreatedPaise]
+              properties:
+                billedPaise: { type: integer, format: int64 }
+                collectedAtBillPaise: { type: integer, format: int64 }
+                khataCollectedPaise: { type: integer, format: int64 }
+                outstandingCreatedPaise: { type: integer, format: int64 }
+
+    TaxReportTotals:
+      type: object
+      required: [taxablePaise, cgstPaise, sgstPaise, taxPaise]
+      properties:
+        taxablePaise: { type: integer, format: int64 }
+        cgstPaise: { type: integer, format: int64 }
+        sgstPaise: { type: integer, format: int64 }
+        taxPaise: { type: integer, format: int64 }
+
+    TaxReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [rows, totals]
+          properties:
+            rows:
+              type: array
+              items:
+                allOf:
+                  - type: object
+                    required: [rateBps]
+                    properties:
+                      rateBps: { $ref: "#/components/schemas/TaxRateBps" }
+                  - $ref: "#/components/schemas/TaxReportTotals"
+            totals: { $ref: "#/components/schemas/TaxReportTotals" }
+
+    InventoryReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [rows, totals]
+          properties:
+            rows:
+              type: array
+              items:
+                type: object
+                required: [productId, name, sku, categoryName, available, lowStockThreshold, state, inQuantity, outQuantity,
+                           purchasePricePaise, stockValuePaise, status]
+                properties:
+                  productId: { type: string }
+                  name: { type: string }
+                  sku: { type: string }
+                  categoryName: { type: [string, "null"] }
+                  available: { type: integer, format: int64 }
+                  lowStockThreshold: { type: integer, format: int64 }
+                  state: { type: string, enum: [ok, low, out] }
+                  inQuantity: { type: integer, format: int64 }
+                  outQuantity: { type: integer, format: int64 }
+                  purchasePricePaise: { type: [integer, "null"], format: int64 }
+                  stockValuePaise: { type: [integer, "null"], format: int64 }
+                  status: { type: string, enum: [active, inactive], description: "Additive. Inactive products are not in the low/out counts." }
+            totals:
+              type: object
+              required: [products, totalUnits, stockValuePaise, lowStockCount, outOfStockCount]
+              properties:
+                products: { type: integer, format: int64 }
+                totalUnits: { type: integer, format: int64 }
+                stockValuePaise: { type: [integer, "null"], format: int64 }
+                lowStockCount: { type: integer, format: int64 }
+                outOfStockCount: { type: integer, format: int64 }
+
+    KhataReport:
+      allOf:
+        - $ref: "#/components/schemas/ReportRange"
+        - type: object
+          required: [rows, totals]
+          properties:
+            rows:
+              type: array
+              items:
+                type: object
+                required: [shopCustomerId, name, phone, balancePaise, lastPaymentAt, oldestDueDate]
+                properties:
+                  shopCustomerId: { type: string }
+                  name: { type: string }
+                  phone: { type: [string, "null"] }
+                  balancePaise: { type: integer, format: int64 }
+                  lastPaymentAt: { type: [string, "null"], format: date-time }
+                  oldestDueDate: { type: [string, "null"], format: date }
+            totals: { $ref: "#/components/schemas/KhataPendingSummary" }
 
     InsufficientStockDetails:
       type: object

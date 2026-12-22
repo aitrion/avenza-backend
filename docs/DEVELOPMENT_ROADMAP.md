@@ -14,14 +14,14 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 2 | Backend and frontend initial setup | ✅ live (see below) | — |
 | 3 | Authentication, OTP and role permissions | 🟡 in progress | M1 |
 | 4 | Super Admin dashboard and shop onboarding | 🟡 backend implemented | M2 |
-| 5 | Shop Owner dashboard | ⬜ | M5 |
+| 5 | Shop Owner dashboard | 🟡 backend implemented | M5 |
 | 6 | Employee management | 🟡 backend implemented | M2 |
 | 7 | Product and inventory management | 🟡 backend implemented | M3 |
 | 8 | Billing and A4 PDF invoices | 🟡 backend implemented (PDF is generated in the browser) | M4 |
 | 9 | Customer management and Khata Book | 🟡 backend implemented | M4 |
 | 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
 | 11 | Online orders | ⬜ | M6 |
-| 12 | Reports, testing and security | ⬜ | M5 (reports); security and tenant tests run in every milestone |
+| 12 | Reports, testing and security | 🟡 reports backend implemented | M5 (reports); security and tenant tests run in every milestone |
 | 13 | Pilot launch with local shops | ⬜ | after M6 |
 | 14 | Flutter customer and business applications | ⬜ | after the pilot |
 
@@ -118,6 +118,18 @@ Backend implemented on `feature/v1-billing-khata` (from `dev`).
 - [ ] Web: POS bill page, bill list, A4 invoice, customers, khata
 
 Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shop_customers, bills, counters, khata_entries) and [ROLE_PERMISSION_MATRIX.md](ROLE_PERMISSION_MATRIX.md) (M4 routes).
+
+## Phases 5 and 12 (M5): shop dashboards and reports
+
+Backend implemented on `feature/v1-dashboards-reports` (from `dev`).
+
+- [x] Owner dashboard (`report.view`): today (sales, bills, money collected), yesterday, this week (Monday–Sunday), this month, last month to date, all time, customers, pending khata, stock summary, low stock, recent bills, 30 days of daily sales, top products and customers this month; `orders`/`recentOrders` are zeros/empty until M6
+- [x] Own dashboard (`bill.create`): the caller's bills today, this month, recent and 14 days
+- [x] Reports (`report.view`, owner only): sales by day or month (zero periods included), products (cost and profit only with `catalog.cost.view`), employees, payments (collected at bill time, khata collections, dues created), GST by rate, inventory (stock plus units in/out from movements), pending khata; `?from&to` in Asia/Kolkata (default this month, max 366 days), `?format=csv`
+- [x] "Collected" uses `bills.payment.paidAtBillPaise` (stored since M4) with an idempotent startup backfill; bill lines now snapshot the purchase price
+- [x] Aggregations live in the owning modules' repositories, every pipeline starts with a `shopId` match; new bill indexes for status/date and member/date
+- [x] OpenAPI 0.6.0; unit tests for date ranges, IST boundaries, zero-day filling, CSV escaping and money; integration tests for every dashboard field and report total, CSV, permissions, cost redaction, shop isolation and the backfill
+- [ ] Web: owner and employee dashboards, reports
 
 ## Business rules every phase must respect
 

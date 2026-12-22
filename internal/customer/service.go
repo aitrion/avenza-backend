@@ -345,3 +345,14 @@ func (s *Service) ApplyKhata(ctx context.Context, shopID, id bson.ObjectID, ch K
 	}
 	return s.repo.ApplyKhata(ctx, shopID, id, ch)
 }
+
+// Counts returns how many customers the shop has, and how many were
+// created at or after since.
+func (s *Service) Counts(ctx context.Context, shopID bson.ObjectID, since time.Time) (int64, int64, error) {
+	return s.repo.Counts(ctx, shopID, since)
+}
+
+// WithBalance returns every customer with a positive khata balance, largest first.
+func (s *Service) WithBalance(ctx context.Context, shopID bson.ObjectID) ([]Customer, error) {
+	return s.repo.WithBalance(ctx, shopID)
+}

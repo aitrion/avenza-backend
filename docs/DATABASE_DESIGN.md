@@ -206,7 +206,8 @@ billDate: "YYYY-MM-DD" (Asia/Kolkata), status: "completed" | "cancelled",
 customer: { shopCustomerId?, name, phone?, address?, gstin? },          // snapshot
 items: [{ productId, name, sku, barcode?, hsnCode?, unit, packSize?, batchNo?, expiryDate?,
           quantity, freeQuantity, unitPricePaise, mrpPaise?, listPricePaise, discountPaise,
-          taxRateBps, taxablePaise, taxPaise, cgstPaise, sgstPaise, totalPaise }],   // immutable snapshot
+          taxRateBps, taxablePaise, taxPaise, cgstPaise, sgstPaise, totalPaise,
+          purchasePricePaise? }],                                       // immutable snapshot
 totals: { subtotalPaise, discountPaise, taxablePaise, taxPaise, cgstPaise, sgstPaise, roundOffPaise, grandTotalPaise },
 taxBreakdown: [{ rateBps, taxablePaise, cgstPaise, sgstPaise, taxPaise }],
 discount?: { type: "amount" | "percent", value },                      // paise or bps
@@ -222,7 +223,9 @@ khataEntryId?,                                                         // debit 
 idempotencyKey, requestHash, requestId, createdAt, updatedAt
 ```
 
-- `payment.paidPaise`, `duePaise` and `status` change only when khata payments are allocated to the bill or such a payment is reversed (conditional pipeline update: completed bills only, never below 0 or above the total). `paidAtBillPaise` keeps what was paid at the counter. Everything else is immutable except the cancel fields.
+- `payment.paidPaise`, `duePaise` and `status` change only when khata payments are allocated to the bill or such a payment is reversed (conditional pipeline update: completed bills only, never below 0 or above the total). `paidAtBillPaise` keeps what was paid at the counter (it never changes); "collected" figures in dashboards and reports (M5) use it, never the current `paidPaise`. Everything else is immutable except the cancel fields.
+- `items[].purchasePricePaise` (M5) is the product's purchase price when the bill was made, for cost and profit in the products report. It is never returned by the bill API (bills are visible to employees; cost needs `catalog.cost.view`). Bills from before M5 have none; the report falls back to the product's current purchase price.
+- **`paidAtBillPaise` backfill** (`billing.Service.BackfillPaidAtBill`, run at API startup): a bill stored without the field gets `paidPaise − Σ khata payment allocations to it + Σ allocations of reversed payments` (from `khata_entries.allocations`; a reversal copies its payment's allocations), clamped into `0…grandTotal`. Idempotent: only bills missing the field are touched, each with a conditional update on the field still missing and `paidPaise` unchanged (a concurrent khata payment makes it retry). M4 bills already store the field, so on existing data it is a no-op.
 - `requestHash` is the SHA-256 of the create request body: a retry with the same `Idempotency-Key` and the same body returns the bill; a different body gets `409 idempotency_key_reused`.
 - Calculation rules (integer paise, half-up rounding): see the `createBill` operation in `api/openapi.yaml` and `internal/billing/calc.go`.
 
@@ -366,6 +369,8 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | bills | `{shopId: 1, createdAt: -1, _id: -1}`; `{shopId: 1, "createdBy.userId": 1, createdAt: -1}` | bill lists, employee's own bills, reports |
 | bills | `{shopId: 1, "customer.shopCustomerId": 1, billDate: 1, createdAt: 1}` partial | customer bill history, oldest-due-first allocation |
 | bills | `{shopId: 1, billDate: -1}`; `{shopId: 1, "totals.grandTotalPaise": -1}` | date filters and reports (M5), sort by amount |
+| bills | `{shopId: 1, status: 1, billDate: 1}` (`shop_status_bill_date`) | dashboards and reports: completed bills by date (M5) |
+| bills | `{shopId: 1, "createdBy.userId": 1, billDate: 1}` (`shop_creator_bill_date`) | a member's own dashboard by date (M5) |
 | bills | `{shopId: 1, orderId: 1}` partial | the bill of an order (M6) |
 | orders | `{shopId: 1, status: 1, createdAt: -1}` | shop order queue |
 | orders | `{customerUserId: 1, createdAt: -1}` | customer order history |

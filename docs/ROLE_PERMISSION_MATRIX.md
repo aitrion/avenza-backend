@@ -123,6 +123,16 @@ Creating a product needs only `catalog.manage` (its prices are part of creating 
 
 So with the defaults an employee can bill (at list prices, today, walk-in customers created), see their own bills, look up and add customers and read the khata, but cannot cancel bills, give discounts, edit customers or write the khata. The bill-view check is a route middleware that accepts either permission; the "own bills only" rule is enforced in the billing service, not by the client.
 
+## Shop-scoped routes (M5)
+
+| Route | Permission |
+|---|---|
+| `GET /shops/{shopId}/dashboard` | `report.view` |
+| `GET /shops/{shopId}/dashboard/me` | `bill.create`; only bills the caller created |
+| `GET /shops/{shopId}/reports/sales`, `.../products`, `.../employees`, `.../payments`, `.../tax`, `.../inventory`, `.../khata` (JSON or `?format=csv`) | `report.view`; cost, profit, purchase price and stock value are `null` without `catalog.cost.view` |
+
+`report.view` is owner-only: it is not in the employee toggles, so `permission-options` can never grant it. Employees use `/dashboard/me` and see no reports.
+
 ## Platform (Super Admin)
 
 Every `/admin/*` route requires `platformRole == "super_admin"` (`RequirePlatformRole("super_admin")`); any other signed-in user gets `403 forbidden`. Finer platform permissions are not needed while there is one platform role. Every Super Admin write is audited.

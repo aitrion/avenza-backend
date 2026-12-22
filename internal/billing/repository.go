@@ -45,6 +45,15 @@ func (r *Repository) EnsureIndexes(ctx context.Context) error {
 				SetPartialFilterExpression(bson.D{{Key: "customer.shopCustomerId", Value: bson.D{{Key: "$type", Value: "objectId"}}}}),
 		},
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "billDate", Value: -1}}, Options: options.Index().SetName("shop_bill_date")},
+		// Dashboards and reports: completed bills by date, and one member's bills by date.
+		{
+			Keys:    bson.D{{Key: "shopId", Value: 1}, {Key: "status", Value: 1}, {Key: "billDate", Value: 1}},
+			Options: options.Index().SetName("shop_status_bill_date"),
+		},
+		{
+			Keys:    bson.D{{Key: "shopId", Value: 1}, {Key: "createdBy.userId", Value: 1}, {Key: "billDate", Value: 1}},
+			Options: options.Index().SetName("shop_creator_bill_date"),
+		},
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "totals.grandTotalPaise", Value: -1}}, Options: options.Index().SetName("shop_grand_total")},
 		{
 			Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "orderId", Value: 1}},

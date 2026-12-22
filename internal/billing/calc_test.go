@@ -336,3 +336,22 @@ func TestRoundToRupee(t *testing.T) {
 		}
 	}
 }
+
+func TestPaidAtBill(t *testing.T) {
+	for _, tc := range []struct {
+		paid, net, total, want int64
+		clamped                bool
+	}{
+		{paid: 1800, net: 0, total: 11800, want: 1800},
+		{paid: 11800, net: 10000, total: 11800, want: 1800}, // later paid in full through khata
+		{paid: 5000, net: 5000, total: 23600, want: 0},      // nothing at the counter
+		{paid: 600, net: 0, total: 23600, want: 600},        // a reversed allocation nets to 0
+		{paid: 100, net: 200, total: 1000, want: 0, clamped: true},
+		{paid: 1200, net: 0, total: 1000, want: 1000, clamped: true},
+	} {
+		got, clamped := PaidAtBill(tc.paid, tc.net, tc.total)
+		if got != tc.want || clamped != tc.clamped {
+			t.Errorf("PaidAtBill(%d, %d, %d) = %d, %v; want %d, %v", tc.paid, tc.net, tc.total, got, clamped, tc.want, tc.clamped)
+		}
+	}
+}

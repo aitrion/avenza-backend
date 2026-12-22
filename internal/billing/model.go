@@ -86,6 +86,10 @@ type Item struct {
 	CGSTPaise      int64 `bson:"cgstPaise"`
 	SGSTPaise      int64 `bson:"sgstPaise"`
 	TotalPaise     int64 `bson:"totalPaise"`
+	// PurchasePricePaise is the product's purchase price when the bill was
+	// made (cost of goods for the products report). Never in the API: bills
+	// are visible to employees, cost is not (catalog.cost.view).
+	PurchasePricePaise *int64 `bson:"purchasePricePaise,omitempty"`
 }
 
 // Payment is how the bill was paid. PaidPaise and DuePaise change when

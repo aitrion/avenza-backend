@@ -486,6 +486,12 @@ func (s *Service) LedgerBalance(ctx context.Context, shopID, productID bson.Obje
 	return s.repo.SumDeltas(ctx, shopID, productID)
 }
 
+// Flows returns each product's units in and out from movements created in
+// [start, end) (see Flow).
+func (s *Service) Flows(ctx context.Context, shopID bson.ObjectID, start, end time.Time) (map[bson.ObjectID]Flow, error) {
+	return s.repo.Flows(ctx, shopID, start, end)
+}
+
 func (s *Service) record(ctx context.Context, actor Actor, action string, shopID, productID bson.ObjectID, summary bson.M) {
 	if s.audit == nil {
 		return

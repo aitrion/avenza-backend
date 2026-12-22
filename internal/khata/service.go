@@ -457,3 +457,21 @@ func (s *Service) record(ctx context.Context, c Caller, action string, e Entry, 
 		Entity: &audit.Entity{Type: "khata_entry", ID: e.ID}, Summary: summary,
 	})
 }
+
+// ---- read models for dashboards and reports ----
+
+// Collected sums payments dated from..to (inclusive, IST entry dates)
+// minus reversals of payments dated in the range.
+func (s *Service) Collected(ctx context.Context, shopID bson.ObjectID, from, to string) (int64, error) {
+	return s.repo.Collected(ctx, shopID, from, to)
+}
+
+// CollectedByMethod is Collected per payment method.
+func (s *Service) CollectedByMethod(ctx context.Context, shopID bson.ObjectID, from, to string) (map[string]int64, error) {
+	return s.repo.CollectedByMethod(ctx, shopID, from, to)
+}
+
+// LastPayments returns when each customer's newest unreversed payment was recorded.
+func (s *Service) LastPayments(ctx context.Context, shopID bson.ObjectID, customerIDs []bson.ObjectID) (map[bson.ObjectID]time.Time, error) {
+	return s.repo.LastPayments(ctx, shopID, customerIDs)
+}
