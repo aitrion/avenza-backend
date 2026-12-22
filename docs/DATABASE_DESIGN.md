@@ -28,6 +28,7 @@ MongoDB with **shared collections and shop-level tenant isolation**. Every shop-
 _id, email (unique, lowercased), phone? (E.164, unique when present), name,
 emailVerifiedAt?, passwordHash (argon2id), platformRole?: "super_admin",
 status: "pending_verification" | "active" | "disabled",
+savedPinCode? /* M6: the marketplace PIN code the customer saved */,
 lastLoginAt?, createdAt, updatedAt
 ```
 
@@ -193,7 +194,7 @@ actor?: { userId, name (snapshot) }, requestId, createdAt
 **`counters`**: atomic per-shop sequences (`findOneAndUpdate` with `$inc`, upsert).
 
 ```
-_id: "{shopId}:{name}", shopId, name ("sku"; later invoice and order sequences), seq, updatedAt
+_id: "{shopId}:{name}", shopId, name ("sku", "invoice:<FY>", "order"), seq, updatedAt
 ```
 
 ### Billing and orders
@@ -235,24 +236,29 @@ idempotencyKey, requestHash, requestId, createdAt, updatedAt
 _id: "<shopId>:<name>", shopId, name, seq, updatedAt
 ```
 
-Names: `sku` (generated SKUs, M3) and `invoice:<financialYear>` (bills, M4; e.g. `invoice:2026-27`, so numbering restarts every April). The invoice counter is created outside the transaction (`Ensure`, an upsert with `$setOnInsert`) and incremented inside the bill transaction, so a failed bill rolls the increment back: **invoice numbers have no gaps from failed bills**, and two concurrent bills never share a number (the unique `{shopId, invoiceNumber}` index is the last line of defence).
+Names: `sku` (generated SKUs, M3), `order` (online order numbers `ORD-000001`, M6; never reset) and `invoice:<financialYear>` (bills, M4; e.g. `invoice:2026-27`, so numbering restarts every April). The invoice counter is created outside the transaction (`Ensure`, an upsert with `$setOnInsert`) and incremented inside the bill transaction, so a failed bill rolls the increment back: **invoice numbers have no gaps from failed bills**, and two concurrent bills never share a number (the unique `{shopId, invoiceNumber}` index is the last line of defence).
 
-**`orders`**: line items are embedded. Single shop per order (D14).
+**`orders`** (M6): line items are embedded. Single shop per order (D14).
 
 ```
-_id, shopId, customerUserId, orderNumber,
+_id, shopId, orderSeq, orderNumber ("ORD-" + 6 digits, per shop), shopName (snapshot),
+customer: { userId, name, phone?, email },                 // snapshot of the ordering account
 status: "placed" | "accepted" | "preparing" | "ready" | "completed" | "rejected" | "cancelled" | "expired",
-fulfilment: "pickup" | "delivery", deliveryAddress?,
-payment: { mode: "pay_at_shop" | "cash_on_delivery", status: "pending" | "paid",
-           method: "cash" | "upi" | "card" | "other" | null, paidAt: Date | null },
-items: [{ productId, name, sku, unit, quantity, unitPricePaise, taxRateBps, totalPaise }],
-totals: { subtotalPaise, taxPaise, grandTotalPaise },
-note?, reservationExpiresAt,
-statusHistory: [{ status, at, byUserId?, reason? }],
-billId?, idempotencyKey, createdAt, updatedAt
+fulfilment: "pickup" | "delivery", deliveryAddress? (free text, delivery only),
+items: [{ productId, name, sku, unit, packSize?, quantity, unitPricePaise, taxRateBps,
+          taxablePaise, taxPaise, totalPaise }],          // snapshots at placement
+totals: { subtotalPaise, taxPaise, grandTotalPaise },      // no discounts, no round-off
+gstRegistered, pricesIncludeTax,                           // the shop's tax mode at placement (used by the bill)
+payment: { mode: "cash" | "upi" | "bank_transfer", status: "pending" | "awaiting_confirmation" | "paid",
+           reference?, method?: "cash" | "upi" | "card" | "other",
+           confirmedAt?, confirmedBy?: { userId, name }, paidAt? },
+stockState: "reserved" | "released" | "fulfilled",         // guards the stock effect (exactly once)
+statusHistory: [{ status, at, by?: { userId, name }, note? }],
+note?, reservationExpiresAt? (placed only: created + 24 h), billId?,
+idempotencyKey, requestHash, requestId, createdAt, updatedAt
 ```
 
-There is no payment gateway in V1 (D14). `payment.mode` is `pay_at_shop` for pickup and `cash_on_delivery` for delivery. The payment stays `pending` until the shop completes the order; completion records `method` and `paidAt` and creates a bill with `orderId`, which fulfils the reserved stock (no second deduction). Any unpaid amount becomes a Khata debit, as for any bill.
+There is no payment gateway (D14 and the founder's M6 decision). The customer pays the shop directly: cash at the shop or on delivery, UPI (QR / UPI ID) or bank transfer. A UPI or bank reference entered by the customer moves the payment to `awaiting_confirmation`; the shop confirms it (`paid`, method `upi` or `other`) or says it was not received (back to `pending`). Completion creates a bill with `orderId` at the order's prices, which fulfils the reserved stock (no second deduction); a paid order's bill is fully paid with the recorded method, otherwise the shop records the method and amount collected and any unpaid amount becomes a Khata debit, as for any bill.
 
 ### Platform
 
@@ -372,10 +378,12 @@ Shop-scoped indexes start with `shopId`, so they serve tenant-filtered queries a
 | bills | `{shopId: 1, status: 1, billDate: 1}` (`shop_status_bill_date`) | dashboards and reports: completed bills by date (M5) |
 | bills | `{shopId: 1, "createdBy.userId": 1, billDate: 1}` (`shop_creator_bill_date`) | a member's own dashboard by date (M5) |
 | bills | `{shopId: 1, orderId: 1}` partial | the bill of an order (M6) |
-| orders | `{shopId: 1, status: 1, createdAt: -1}` | shop order queue |
-| orders | `{customerUserId: 1, createdAt: -1}` | customer order history |
-| orders | `{customerUserId: 1, idempotencyKey: 1}` unique | safe retries |
-| orders | `{status: 1, reservationExpiresAt: 1}` | expiry sweeper |
+| products | `{shopId: 1, status: 1, marketplaceVisible: 1, name: 1}` collation `en`/2 (`market_shop_visible_name`) | marketplace product lists, search and counts (M6) |
+| orders | `{shopId: 1, orderNumber: 1}` unique (`shop_order_number_unique`) | order number uniqueness |
+| orders | `{"customer.userId": 1, idempotencyKey: 1}` unique (`user_idempotency_unique`) | safe retries (keys are per customer) |
+| orders | `{shopId: 1, status: 1, createdAt: -1}`; `{shopId: 1, createdAt: -1, _id: -1}` | shop order queue, counts, dashboard |
+| orders | `{"customer.userId": 1, createdAt: -1, _id: -1}` | customer order history |
+| orders | `{reservationExpiresAt: 1}` partial on `status: "placed"` (`placed_expiry`) | expiry sweeper |
 
 ## Critical constraints
 
@@ -417,7 +425,9 @@ Cancellation (`billing.Service.Cancel`) is one transaction too: conditional `com
 
 ### Order reservation is released exactly once
 
-A state transition and its stock effect commit together. The order update is conditional on the current status (`{_id, shopId, status: "placed"}` → `"rejected"`), so a reject racing an expiry can't release stock twice. Completion is the same kind of conditional transition: it fulfils the reservation and creates the bill once.
+Placement reserves stock (`order_reserve`: available → reserved, all lines or none) in the same transaction as the order insert and the order-number increment. Every later transition is one transaction: a conditional update on the current status (one of the states the actor may move from, e.g. `{_id, shopId, status: "placed", stockState: "reserved"}` → `"rejected"`, `stockState: "released"`), then the stock effect (`order_release` for rejected / cancelled / expired, `order_fulfil` for completed). Because the update also requires `stockState: "reserved"` and flips it, a reject racing an expiry (or two sweepers on two API instances) can't release stock twice: the loser matches nothing and gets `invalid_state_transition` (the sweeper skips it). Completion is the same kind of conditional transition: it fulfils the reservation, creates the bill (invoice counter, khata debit, customer stats) and sets `billId`, once. Emails and audit entries are written after commit.
+
+The expiry sweeper is a one-minute ticker in every API process (started and stopped with the server; not run in tests, which call `ExpireDue` directly). It scans `placed` orders with `reservationExpiresAt <= now` (the `placed_expiry` index) in batches of 100 and expires each with the conditional transition above.
 
 ### Snapshots are immutable
 
@@ -444,5 +454,5 @@ Multi-document transactions need a replica set:
 1. ~~**Invoice numbering reset.**~~ Decided in M4: per financial year (April–March, Asia/Kolkata, by bill date), `{prefix}/{FY}/{seq}` with at least 5 digits.
 2. **Tax-inclusive or tax-exclusive prices** per shop: implemented in M4 (`settings.tax.pricesIncludeTax`). The invoice type (tax invoice or bill of supply) follows `gstRegistered` on the bill. Still needs review by a tax professional before the pilot.
 3. ~~**Fractional quantities** for weighed goods.~~ Decided for V1 (M3): whole numbers only; loose goods can use `g` or `ml`.
-4. **Order reservation expiry** duration, for example 2 hours after placement if not accepted. (M6)
+4. ~~**Order reservation expiry** duration.~~ Decided in M6: 24 hours after placement if not accepted.
 5. **Audit log retention period.**

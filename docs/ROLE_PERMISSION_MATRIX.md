@@ -53,8 +53,8 @@ Authorisation has two separate scopes:
 | `customer.manage` | Edit shop customers | ✅ | ❌ |
 | `khata.view` | View Khata balances and entries | ✅ | ✅ |
 | `khata.manage` | Record manual debits (credit sales) and payments, and reverse them | ✅ | ❌ |
-| `order.view` | View the online order queue | ✅ | ❌ |
-| `order.manage` | Accept, reject, prepare, mark ready, cancel and complete orders (recording the payment method at pickup or delivery) | ✅ | ❌ |
+| `order.view` | View the online order queue (employee toggle, off by default) | ✅ | ❌ |
+| `order.manage` | Accept, reject, prepare, mark ready, cancel and complete orders, confirm UPI / bank payments or mark them not received (employee toggle, off by default) | ✅ | ❌ |
 | `report.view` | Sales, product, employee, payment, inventory and Khata reports, and the owner dashboard | ✅ | ❌ |
 | `audit.view` | The shop's audit log | ✅ | ❌ |
 
@@ -66,6 +66,8 @@ The owner customises an employee only through the toggles returned by `GET /shop
 |---|---|:-:|
 | `customer.create` | Add customers | ✅ (an off toggle is stored as a `revoke`) |
 | `bill.discount` | Give discounts | ❌ (an on toggle is stored as a `grant`) |
+| `order.view` | View online orders | ❌ (M6; an on toggle is stored as a `grant`) |
+| `order.manage` | Manage online orders | ❌ (M6; an on toggle is stored as a `grant`) |
 
 A toggle set to its default is stored as no override. A key may not appear in both `grant` and `revoke`.
 
@@ -133,6 +135,24 @@ So with the defaults an employee can bill (at list prices, today, walk-in custom
 
 `report.view` is owner-only: it is not in the employee toggles, so `permission-options` can never grant it. Employees use `/dashboard/me` and see no reports.
 
+## Shop-scoped routes (M6)
+
+| Route | Permission |
+|---|---|
+| `GET /shops/{shopId}/orders`, `GET .../orders/{orderId}` | `order.view` |
+| `POST /shops/{shopId}/orders/{orderId}/accept`, `/preparing`, `/ready`, `/reject`, `/cancel`, `/confirm-payment`, `/payment-not-received`, `/complete` | `order.manage` |
+
+Completing an order creates its bill and, when needed, a shop customer linked to the ordering account, **regardless of the caller's `customer.create` or `bill.create`** (M6 clarification): `order.manage` is the permission for the whole completion. Another shop's order is `404` (orders are loaded by `{_id, shopId}` with the tenant's shop).
+
+## Customer and public routes (M6)
+
+| Route | Rule |
+|---|---|
+| `GET /marketplace/shops`, `GET /marketplace/shops/{shopIdOrSlug}`, `GET /marketplace/shops/{shopId}/products`, `GET /marketplace/products/search`, `GET /marketplace/categories` | Public, rate-limited per IP (120 a minute across them). Only marketplace shops (platform switch on, shop accessible, `marketplace.visible`) and `active` + `marketplaceVisible` products. Never exact stock, purchase prices or bank details. |
+| `GET /marketplace/shops/{shopId}/payment-options` | Any signed-in user. Only modes enabled and filled in; bank details only here. |
+| `GET /me/bills`, `GET /me/bills/{billId}`, `GET /me/khata`, `GET /me/khata/{shopId}` | Signed in with a verified email (`403 email_not_verified`). Only bills and khata of shop customers linked to the caller (`shop_customers.userId`); anything else is `404`. Read-only. |
+| `POST /orders/preview`, `POST /orders`, `GET /orders`, `GET /orders/{orderId}`, `POST /orders/{orderId}/payment-reference`, `POST /orders/{orderId}/cancel` | Signed in with a verified email. Orders are loaded by `{_id, customer.userId}`: another customer's order is `404`. Shop staff may order as customers, but never at a shop where they hold a non-disabled membership (`403 cannot_order_own_shop`). |
+
 ## Platform (Super Admin)
 
 Every `/admin/*` route requires `platformRole == "super_admin"` (`RequirePlatformRole("super_admin")`); any other signed-in user gets `403 forbidden`. Finer platform permissions are not needed while there is one platform role. Every Super Admin write is audited.
@@ -147,7 +167,7 @@ The Super Admin does not get shop-scoped access by being Super Admin: `/shops/{s
 |---|---|
 | Browse the marketplace | Public. Only shops that are active, within their validity dates and visible are shown. |
 | Place an order | Authenticated with a verified email. One shop per order. |
-| View orders, bills and Khata | Only the caller's own: orders where `customerUserId` is the caller; bills and Khata through shop customers linked to the caller's account. |
+| View orders, bills and Khata | Only the caller's own: orders where `customer.userId` is the caller; bills and Khata through shop customers linked to the caller's account. Verified email required. |
 | Profile | Own `users` document only. |
 
 ## Hard rules
