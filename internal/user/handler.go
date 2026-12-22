@@ -8,6 +8,7 @@ import (
 
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/authctx"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/httpx"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/patch"
 )
 
 // Handler serves /me.
@@ -40,6 +41,8 @@ func (h *Handler) getMe(c fiber.Ctx) error {
 type patchMeRequest struct {
 	Name  *string `json:"name" validate:"omitempty,max=100"`
 	Phone *string `json:"phone" validate:"omitempty,max=20"`
+	// SavedPinCode: a 6-digit PIN code; null or "" clears it.
+	SavedPinCode patch.Field[string] `json:"savedPinCode"`
 }
 
 func (r *patchMeRequest) Normalize() {
@@ -55,7 +58,12 @@ func (h *Handler) patchMe(c fiber.Ctx) error {
 		return err
 	}
 	p, _ := authctx.PrincipalFrom(c.Context())
-	u, err := h.svc.UpdateProfile(c.Context(), p.UserID, ProfileUpdate(req))
+	in := ProfileUpdate{Name: req.Name, Phone: req.Phone}
+	if req.SavedPinCode.Set {
+		pin := req.SavedPinCode.Value // "" when null: clears
+		in.SavedPinCode = &pin
+	}
+	u, err := h.svc.UpdateProfile(c.Context(), p.UserID, in)
 	if err != nil {
 		return mapError(err)
 	}

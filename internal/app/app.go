@@ -23,12 +23,14 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/inventory"
 	"github.com/mr-keshavraj/avenza-backend/internal/invitation"
 	"github.com/mr-keshavraj/avenza-backend/internal/khata"
+	"github.com/mr-keshavraj/avenza-backend/internal/marketplace"
 	"github.com/mr-keshavraj/avenza-backend/internal/membership"
 	"github.com/mr-keshavraj/avenza-backend/internal/notification"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/database"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/httpx"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/mailer"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/middleware"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/password"
 	"github.com/mr-keshavraj/avenza-backend/internal/platformsettings"
 	"github.com/mr-keshavraj/avenza-backend/internal/report"
@@ -72,6 +74,7 @@ type App struct {
 	Billing     *billing.Service
 	Khata       *khata.Service
 	Reports     *report.Service
+	Marketplace *marketplace.Service
 	Sender      mailer.Sender
 	// AuthMiddleware and TenantContext are the seams shop-scoped routes
 	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
@@ -202,6 +205,10 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Sessions: sessionRepo, OTPs: otpRepo, Users: userSvc, Invitations: invitationSvc,
 		Hasher: hasher, Mailer: emailer, Audit: auditSvc, Logger: log,
 	})
+	// The public marketplace composes shop and catalogue read models.
+	marketSvc := marketplace.NewService(shopSvc, catalogSvc)
+	publicLimiter := marketplace.NewPublicLimiter()
+
 	authMW := auth.NewMiddleware(authSvc)
 	authn := authMW.Authenticate
 	superAdmin := auth.RequirePlatformRole(user.PlatformRoleSuperAdmin) //nolint:contextcheck // builds a middleware; each request supplies its own context
@@ -220,7 +227,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			membership.NewHandler(membershipSvc, authn),
 			admin.NewHandler(adminSvc, validator, authn, superAdmin),
 			platformsettings.NewHandler(platformSvc, validator, authn, superAdmin),
-			shophttp.NewHandler(shopSvc, validator, authn, tenant),
+			shophttp.NewHandler(shopSvc, validator, authn, tenant, middleware.RateLimitByIP(publicLimiter, "marketplace")),
 			staff.NewHandler(staffSvc, validator, authn, tenant),
 			catalog.NewHandler(catalogSvc, validator, authn, tenant),
 			inventory.NewHandler(inventorySvc, authn, tenant),
@@ -228,6 +235,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			billing.NewHandler(billingSvc, validator, authn, tenant),
 			khata.NewHandler(khataSvc, validator, authn, tenant),
 			report.NewHandler(reportSvc, authn, tenant),
+			marketplace.NewHandler(marketSvc, authn, publicLimiter),
 		},
 	})
 
@@ -237,6 +245,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
 		Catalog: catalogSvc, Inventory: inventorySvc, Customers: customerSvc, Billing: billingSvc, Khata: khataSvc,
 		Reports:        reportSvc,
+		Marketplace:    marketSvc,
 		AuthMiddleware: authMW,
 		TenantContext:  tenant,
 	}, nil

@@ -96,6 +96,14 @@ var EmployeeToggles = []Toggle{
 		Key: PermBillDiscount, Label: "Give discounts",
 		Description: "Apply discounts and change item prices on bills.", DefaultOn: false,
 	},
+	{
+		Key: PermOrderView, Label: "View online orders",
+		Description: "See the shop's online order queue and order details.", DefaultOn: false,
+	},
+	{
+		Key: PermOrderManage, Label: "Manage online orders",
+		Description: "Accept, prepare, complete, reject or cancel online orders and confirm payments.", DefaultOn: false,
+	},
 }
 
 // ToggleByKey returns the employee toggle with this key.

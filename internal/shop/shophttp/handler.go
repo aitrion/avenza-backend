@@ -25,12 +25,17 @@ type Handler struct {
 	validator *httpx.Validator
 	authn     fiber.Handler
 	tenant    fiber.Handler
+	public    fiber.Handler
 }
 
 // NewHandler creates the handler. authn authenticates; tenant is the
-// membership TenantContext middleware.
-func NewHandler(svc *shop.Service, v *httpx.Validator, authn, tenant fiber.Handler) *Handler {
-	return &Handler{svc: svc, validator: v, authn: authn, tenant: tenant}
+// membership TenantContext middleware; public guards the public QR image
+// route (the marketplace's per-IP rate limit; nil for none).
+func NewHandler(svc *shop.Service, v *httpx.Validator, authn, tenant, public fiber.Handler) *Handler {
+	if public == nil {
+		public = func(c fiber.Ctx) error { return c.Next() }
+	}
+	return &Handler{svc: svc, validator: v, authn: authn, tenant: tenant, public: public}
 }
 
 // RegisterRoutes mounts the routes. Shop-scoped routes run
@@ -49,7 +54,7 @@ func (h *Handler) RegisterRoutes(r fiber.Router) {
 	r.Put(base+"/settings/payment/qr", h.authn, h.tenant, perm(membership.PermShopSettingsPayment), h.putQR)
 	r.Delete(base+"/settings/payment/qr", h.authn, h.tenant, perm(membership.PermShopSettingsPayment), h.deleteQR)
 
-	r.Get("/marketplace/shops/:shopId/payment-qr", h.publicQR)
+	r.Get("/marketplace/shops/:shopId/payment-qr", h.public, h.publicQR)
 }
 
 func tenant(c fiber.Ctx) (bson.ObjectID, audit.Actor) {

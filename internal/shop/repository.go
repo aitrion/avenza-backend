@@ -83,6 +83,19 @@ func (r *Repository) FindByID(ctx context.Context, id bson.ObjectID) (Shop, erro
 	return s, nil
 }
 
+// FindBySlug loads a shop by its slug.
+func (r *Repository) FindBySlug(ctx context.Context, slug string) (Shop, error) {
+	var s Shop
+	err := r.coll.FindOne(ctx, bson.D{{Key: "slug", Value: slug}}).Decode(&s)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Shop{}, ErrNotFound
+	}
+	if err != nil {
+		return Shop{}, fmt.Errorf("shop: find by slug: %w", err)
+	}
+	return s, nil
+}
+
 // FindByIDs loads the shops with the given IDs (summary fields only).
 // Missing IDs are skipped.
 func (r *Repository) FindByIDs(ctx context.Context, ids []bson.ObjectID) ([]Shop, error) {
