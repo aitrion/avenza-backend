@@ -1586,9 +1586,10 @@ paths:
       operationId: getMyKhata
       summary: My khata balances
       description: |
-        The caller's khata at every shop where a linked shop customer has khata entries, most
-        recent entry first. `totalPendingPaise` sums the positive balances (what the caller owes).
-        Read-only.
+        The caller's khata at **every** shop where they have a linked shop customer record,
+        zero balances and shops without entries included (clients can build the `/me/bills` shop
+        filter from it): most recent khata entry first, then shops without entries by name.
+        `totalPendingPaise` sums the positive balances (what the caller owes). Read-only.
       x-auth: user
       x-permission: null
       security:
@@ -5789,7 +5790,7 @@ components:
         totalPendingPaise: { type: integer, format: int64, description: "Sum of the positive balances." }
         shops:
           type: array
-          description: Shops where the caller has khata entries, most recent entry first.
+          description: Every linked shop (zero balances included), most recent entry first; `lastEntryAt` null when there are no entries.
           items:
             type: object
             required: [shopId, shopName, balancePaise, lastEntryAt]
@@ -5859,7 +5860,7 @@ components:
             phone: { type: [string, "null"], description: "E.164" }
             email: { type: string, format: email }
         fulfilment: { type: string, enum: [pickup, delivery] }
-        deliveryAddress: { type: [string, "null"], maxLength: 300, description: "Free text; set only for delivery." }
+        deliveryAddress: { type: [string, "null"], maxLength: 500, description: "Free text; set only for delivery." }
         items:
           type: array
           items: { $ref: "#/components/schemas/OrderItem" }
@@ -5924,7 +5925,7 @@ components:
       properties:
         shopId: { type: string, pattern: "^[0-9a-f]{24}$" }
         fulfilment: { type: string, enum: [pickup, delivery] }
-        deliveryAddress: { type: string, maxLength: 300, description: "Required for delivery; ignored for pickup." }
+        deliveryAddress: { type: string, maxLength: 500, description: "Required for delivery; ignored for pickup." }
         note: { type: string, maxLength: 500 }
         items:
           type: array

@@ -252,6 +252,12 @@ func TestOrderPlacementRules(t *testing.T) {
 	if r := place(with(orderBody(shopID, "cash", item(biscuit, 1)), "fulfilment", "delivery")); r.status != 400 || !hasAll(r.fieldErrors(), "deliveryAddress") {
 		t.Errorf("delivery without address: %d %s", r.status, r.raw)
 	}
+	if r := place(with(orderBody(shopID, "cash", item(biscuit, 1)), "fulfilment", "delivery", "deliveryAddress", strings.Repeat("a", 501))); r.status != 400 || !hasAll(r.fieldErrors(), "deliveryAddress") {
+		t.Errorf("address over 500: %d %s", r.status, r.raw)
+	}
+	if r := place(with(orderBody(shopID, "cash", item(biscuit, 1)), "fulfilment", "delivery", "deliveryAddress", strings.Repeat("a", 500))); r.status != 201 {
+		t.Errorf("address of 500: %d %s", r.status, r.raw)
+	}
 	r := place(with(orderBody(shopID, "cash", item(biscuit, 1)), "fulfilment", "delivery", "deliveryAddress", "Flat 2, MG Road"))
 	if r.status != 201 || r.data()["fulfilment"] != "delivery" || r.data()["deliveryAddress"] != "Flat 2, MG Road" {
 		t.Errorf("delivery: %d %s", r.status, r.raw)
@@ -813,8 +819,11 @@ func TestMyBillsAndKhataFromShopBills(t *testing.T) {
 	}
 	k := e.do(http.MethodGet, path("/me/khata"), nil, bearer(ravi))
 	shops, _ := k.data()["shops"].([]any)
-	if k.status != 200 || num(k.data()["totalPendingPaise"]) != 10000 || len(shops) != 1 || shops[0].(map[string]any)["shopId"] != shopID ||
-		num(shops[0].(map[string]any)["balancePaise"]) != 10000 || shops[0].(map[string]any)["shopName"] != "Sharma Kirana" {
+	// Every linked shop is listed, zero balances included (the shop with entries first).
+	if k.status != 200 || num(k.data()["totalPendingPaise"]) != 10000 || len(shops) != 2 || shops[0].(map[string]any)["shopId"] != shopID ||
+		num(shops[0].(map[string]any)["balancePaise"]) != 10000 || shops[0].(map[string]any)["shopName"] != "Sharma Kirana" ||
+		shops[0].(map[string]any)["lastEntryAt"] == nil || shops[1].(map[string]any)["shopId"] != shop2 ||
+		num(shops[1].(map[string]any)["balancePaise"]) != 0 || shops[1].(map[string]any)["lastEntryAt"] != nil {
 		t.Errorf("me/khata: %d %s", k.status, k.raw)
 	}
 	l := e.do(http.MethodGet, path("/me/khata/%s", shopID), nil, bearer(ravi))
@@ -851,5 +860,31 @@ func TestMyBillsAndKhataFromShopBills(t *testing.T) {
 	}
 	if r := e.do(http.MethodPatch, path("/me"), map[string]any{"savedPinCode": nil}, bearer(ravi)); r.status != 200 || r.data()["savedPinCode"] != nil {
 		t.Errorf("clear pin: %d %s", r.status, r.raw)
+	}
+}
+
+func TestOrderCompletionPaidInFullAcrossRoundOff(t *testing.T) {
+	e := newEnv(t)
+	admin := e.superAdmin()
+	shopID, owner, _, _ := orderShop(e, admin, "Sharma Kirana", "owner@example.com")
+	ravi := e.customerToken("Ravi Kumar", "ravi@example.com", "9876500001")
+	odd := e.createProduct(shopID, owner, map[string]any{"name": "Odd price", "sellingPricePaise": 10050, "taxRateBps": 0, "openingStock": 5})["id"].(string)
+	low := e.createProduct(shopID, owner, map[string]any{"name": "Low price", "sellingPricePaise": 10040, "taxRateBps": 0, "openingStock": 5})["id"].(string)
+
+	for _, tc := range []struct {
+		product string
+		billTo  float64
+	}{{odd, 10100}, {low, 10000}} {
+		o := e.mustOrder(ravi, orderBody(shopID, "cash", item(tc.product, 1)))
+		id := o["id"].(string)
+		for _, a := range []string{"accept", "preparing", "ready"} {
+			e.mustShopOrder(shopID, owner, id, a, nil)
+		}
+		// The web's "paid in full" sends the order total; the bill rounds to the rupee.
+		done := e.mustShopOrder(shopID, owner, id, "complete", map[string]any{"paymentMethod": "cash", "paidPaise": num(getMap(o, "totals", "grandTotalPaise"))})
+		b := e.getBill(shopID, owner, done["billId"].(string))
+		if grand(b) != tc.billTo || payStatus(b) != "paid" || due(b) != 0 || paid(b) != tc.billTo || getMap(done, "payment", "status") != "paid" {
+			t.Errorf("order total %v, bill %v: %v %v (order payment %v)", getMap(o, "totals", "grandTotalPaise"), tc.billTo, b["totals"], b["payment"], done["payment"])
+		}
 	}
 }

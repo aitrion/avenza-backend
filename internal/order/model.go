@@ -91,7 +91,7 @@ const (
 	MaxLines        = 100
 	MaxLineQuantity = 999
 	maxNoteLen      = 500
-	maxAddressLen   = 300
+	maxAddressLen   = 500
 	maxReasonLen    = 500
 	maxReferenceLen = 64
 	maxQueryLen     = 100

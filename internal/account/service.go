@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -208,33 +209,58 @@ type KhataOverview struct {
 }
 
 // KhataOverview lists the caller's khata balance at every shop where they
-// have khata entries, most recent first; the total counts amounts owed.
+// have a linked customer record (zero balances included), most recent
+// entry first; the total counts amounts owed.
 func (s *Service) KhataOverview(ctx context.Context, userID bson.ObjectID) (KhataOverview, error) {
 	cs, _, err := s.refs(ctx, userID)
 	if err != nil {
 		return KhataOverview{}, err
 	}
-	withKhata := make([]customer.Customer, 0, len(cs))
+	// One row per linked shop (zero balances included: clients build the
+	// shop filter of /me/bills from it). A user with several records in a
+	// shop gets their balances summed and the latest entry date.
+	byShop := map[bson.ObjectID]*KhataShop{}
 	ids := make([]bson.ObjectID, 0, len(cs))
+	var order []bson.ObjectID
 	for _, c := range cs {
-		if c.Khata.LastEntryAt != nil {
-			withKhata = append(withKhata, c)
+		row, ok := byShop[c.ShopID]
+		if !ok {
+			row = &KhataShop{ShopID: c.ShopID.Hex()}
+			byShop[c.ShopID] = row
 			ids = append(ids, c.ShopID)
+			order = append(order, c.ShopID)
+		}
+		row.BalancePaise += c.Khata.BalancePaise
+		if at := c.Khata.LastEntryAt; at != nil && (row.LastEntryAt == nil || at.After(*row.LastEntryAt)) {
+			t := at.UTC()
+			row.LastEntryAt = &t
 		}
 	}
 	names, err := s.shopNames(ctx, ids)
 	if err != nil {
 		return KhataOverview{}, err
 	}
-	slices.SortStableFunc(withKhata, func(a, b customer.Customer) int { return b.Khata.LastEntryAt.Compare(*a.Khata.LastEntryAt) })
-	out := KhataOverview{Shops: make([]KhataShop, 0, len(withKhata))}
-	for _, c := range withKhata {
-		if c.Khata.BalancePaise > 0 {
-			out.TotalPendingPaise += c.Khata.BalancePaise
+	out := KhataOverview{Shops: make([]KhataShop, 0, len(order))}
+	for _, id := range order {
+		row := byShop[id]
+		row.ShopName = names[id]
+		if row.BalancePaise > 0 {
+			out.TotalPendingPaise += row.BalancePaise
 		}
-		at := c.Khata.LastEntryAt.UTC()
-		out.Shops = append(out.Shops, KhataShop{ShopID: c.ShopID.Hex(), ShopName: names[c.ShopID], BalancePaise: c.Khata.BalancePaise, LastEntryAt: &at})
+		out.Shops = append(out.Shops, *row)
 	}
+	// Most recent khata entry first; shops without entries last, by name.
+	slices.SortStableFunc(out.Shops, func(a, b KhataShop) int {
+		switch {
+		case a.LastEntryAt != nil && b.LastEntryAt != nil:
+			return b.LastEntryAt.Compare(*a.LastEntryAt)
+		case a.LastEntryAt != nil:
+			return -1
+		case b.LastEntryAt != nil:
+			return 1
+		}
+		return strings.Compare(a.ShopName, b.ShopName)
+	})
 	return out, nil
 }
 
