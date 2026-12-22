@@ -26,6 +26,8 @@ const (
 	// SequenceInvoicePrefix + financial year ("invoice:2026-27") numbers a
 	// shop's bills; it restarts every financial year.
 	SequenceInvoicePrefix = "invoice:"
+	// SequenceOrder numbers a shop's online orders (ORD-000001, ...).
+	SequenceOrder = "order"
 )
 
 // Repository is the only code that touches the counters collection.

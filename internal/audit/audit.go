@@ -68,6 +68,22 @@ const (
 	ActionKhataEntryReversed   = "khata.entry_reversed"
 )
 
+// Actions recorded from M6 (online orders).
+const (
+	ActionOrderPlaced                = "order.placed"
+	ActionOrderAccepted              = "order.accepted"
+	ActionOrderPreparing             = "order.preparing"
+	ActionOrderReady                 = "order.ready"
+	ActionOrderCompleted             = "order.completed"
+	ActionOrderRejected              = "order.rejected"
+	ActionOrderCancelled             = "order.cancelled"
+	ActionOrderExpired               = "order.expired"
+	ActionOrderBillCreated           = "order.bill_created"
+	ActionOrderPaymentReferenceAdded = "order.payment_reference_added"
+	ActionOrderPaymentConfirmed      = "order.payment_confirmed"
+	ActionOrderPaymentNotReceived    = "order.payment_not_received"
+)
+
 // Actor is who performed the action.
 type Actor struct {
 	UserID         bson.ObjectID `bson:"userId"`

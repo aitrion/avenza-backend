@@ -85,9 +85,16 @@ func run() error {
 		zap.String("version", appVersion),
 		zap.Bool("docs", cfg.Docs.Enabled),
 	)
+	// The order expiry sweeper runs in every API instance; its conditional
+	// updates make concurrent sweeps safe.
+	application.OrderSweeper.Start()
+	log.Info("order expiry sweeper started")
 
 	select {
 	case err := <-serveErr:
+		wctx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer wcancel()
+		application.OrderSweeper.Stop(wctx)
 		return fmt.Errorf("http server: %w", err)
 	case <-ctx.Done():
 	}
@@ -100,5 +107,7 @@ func run() error {
 		return fmt.Errorf("http shutdown: %w", err)
 	}
 	log.Info("http server stopped")
+	application.OrderSweeper.Stop(sctx)
+	log.Info("order expiry sweeper stopped")
 	return nil
 }

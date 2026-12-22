@@ -3,8 +3,11 @@ package report
 import (
 	"context"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/mr-keshavraj/avenza-backend/internal/billing"
 	"github.com/mr-keshavraj/avenza-backend/internal/catalog"
+	"github.com/mr-keshavraj/avenza-backend/internal/order"
 	"github.com/mr-keshavraj/avenza-backend/internal/shop"
 )
 
@@ -15,6 +18,7 @@ const (
 	recentBills       = 8
 	topN              = 5
 	lowStockN         = 5
+	recentOrdersN     = 5
 )
 
 // dayTotals indexes per-date bill totals.
@@ -60,8 +64,8 @@ func countSales(t billing.DayTotal) SalesCountView {
 // same day of the month) are completed sales by bill date in
 // Asia/Kolkata. today.collectedPaise is money received today: amounts paid
 // at bill time on today's completed bills, plus khata payments dated today
-// net of reversals of payments dated today. Orders are zeros and
-// recentOrders is empty until M6.
+// net of reversals of payments dated today. orders counts the shop's open
+// online orders by status and recentOrders lists its newest orders.
 func (s *Service) Dashboard(ctx context.Context, c Caller) (Dashboard, error) {
 	now := s.now()
 	today := shop.Today(now)
@@ -112,6 +116,11 @@ func (s *Service) Dashboard(ctx context.Context, c Caller) (Dashboard, error) {
 		return Dashboard{}, err
 	}
 
+	orders, recentOrders, err := s.orderCards(ctx, c.ShopID)
+	if err != nil {
+		return Dashboard{}, err
+	}
+
 	t := days.span(today, today)
 	out := Dashboard{
 		Today:           TodayView{SalesPaise: t.SalesPaise, BillCount: t.BillCount, CollectedPaise: t.CollectedAtBillPaise + khataToday},
@@ -127,7 +136,8 @@ func (s *Service) Dashboard(ctx context.Context, c Caller) (Dashboard, error) {
 		},
 		LowStock:     make([]LowStockItem, 0, len(low)),
 		RecentBills:  billing.ToSummaryViews(recent),
-		RecentOrders: []RecentOrder{},
+		Orders:       orders,
+		RecentOrders: recentOrders,
 		Daily:        days.series(today, OwnerDailyDays),
 		TopProducts:  make([]TopProduct, 0, len(topProducts)),
 		TopCustomers: make([]TopCustomer, 0, len(topCustomers)),
@@ -171,4 +181,30 @@ func (s *Service) MyDashboard(ctx context.Context, c Caller) (MyDashboard, error
 		RecentBills: billing.ToSummaryViews(recent),
 		Daily:       days.series(today, EmployeeDailyDays),
 	}, nil
+}
+
+// orderCards builds the dashboard's order counts and recent orders.
+func (s *Service) orderCards(ctx context.Context, shopID bson.ObjectID) (OrdersView, []RecentOrder, error) {
+	if s.orders == nil {
+		return OrdersView{}, []RecentOrder{}, nil
+	}
+	counts, err := s.orders.StatusCounts(ctx, shopID)
+	if err != nil {
+		return OrdersView{}, nil, err
+	}
+	recent, err := s.orders.Recent(ctx, shopID, recentOrdersN)
+	if err != nil {
+		return OrdersView{}, nil, err
+	}
+	out := make([]RecentOrder, 0, len(recent))
+	for _, o := range recent {
+		out = append(out, RecentOrder{
+			ID: o.ID.Hex(), OrderNumber: o.OrderNumber, CustomerName: o.Customer.Name, Status: string(o.Status),
+			GrandTotalPaise: o.Totals.GrandTotalPaise, CreatedAt: o.CreatedAt,
+		})
+	}
+	return OrdersView{
+		Placed: counts[order.StatusPlaced], Accepted: counts[order.StatusAccepted],
+		Preparing: counts[order.StatusPreparing], Ready: counts[order.StatusReady],
+	}, out, nil
 }
