@@ -6,6 +6,7 @@ package httpx
 import (
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // Stable, machine-readable error codes. Clients branch on these, so never
@@ -33,7 +34,9 @@ type AppError struct {
 	Code    string
 	Message string
 	Details any
-	Err     error
+	// RetryAfter, when positive, is sent as the Retry-After header (seconds).
+	RetryAfter time.Duration
+	Err        error
 }
 
 func (e *AppError) Error() string {
@@ -86,6 +89,13 @@ func NotFound(message string) *AppError {
 // Conflict is returned when a request conflicts with current state.
 func Conflict(code, message string) *AppError {
 	return NewError(http.StatusConflict, code, message)
+}
+
+// TooManyRequests is returned when a limit or cooldown applies.
+func TooManyRequests(code, message string, retryAfter time.Duration) *AppError {
+	e := NewError(http.StatusTooManyRequests, code, message)
+	e.RetryAfter = retryAfter
+	return e
 }
 
 // Internal wraps an unexpected error. The cause is logged, never returned.

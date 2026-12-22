@@ -2,11 +2,17 @@ package httpx
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"go.uber.org/zap"
+
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/ratelimit"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/validation"
 )
 
 // NewErrorHandler returns the single place where errors become HTTP
@@ -20,12 +26,15 @@ func NewErrorHandler(log *zap.Logger) fiber.ErrorHandler {
 			log.Error("request failed",
 				zap.String("requestId", rid),
 				zap.String("method", c.Method()),
-				zap.String("path", c.Path()),
+				zap.String("path", SafePath(c)),
 				zap.Int("status", appErr.Status),
 				zap.Error(err),
 			)
 		}
 
+		if appErr.RetryAfter > 0 {
+			c.Set(fiber.HeaderRetryAfter, strconv.Itoa(max(1, int(math.Ceil(appErr.RetryAfter.Seconds())))))
+		}
 		return c.Status(appErr.Status).JSON(ErrorResponse{Error: ErrorBody{
 			Code:      appErr.Code,
 			Message:   appErr.Message,
@@ -41,6 +50,16 @@ func toAppError(err error) *AppError {
 	var appErr *AppError
 	if errors.As(err, &appErr) {
 		return appErr
+	}
+
+	var verr *validation.Error
+	if errors.As(err, &verr) {
+		return NewError(http.StatusBadRequest, CodeValidation, "One or more fields are invalid.").WithDetails(verr.Fields)
+	}
+
+	var limited *ratelimit.ExceededError
+	if errors.As(err, &limited) {
+		return TooManyRequests(CodeRateLimited, "Too many requests. Please try again later.", limited.RetryAfter)
 	}
 
 	var fe *fiber.Error
@@ -80,4 +99,14 @@ func fromFiberError(fe *fiber.Error) *AppError {
 		return Internal(fe)
 	}
 	return NewError(fe.Code, CodeBadRequest, "The request could not be processed.")
+}
+
+// SafePath returns the request path for logging. Routes with a :token
+// parameter (invitation links) log the route pattern instead, so secrets in
+// URLs never reach the logs.
+func SafePath(c fiber.Ctx) string {
+	if route := c.Route(); route != nil && strings.Contains(route.Path, ":token") {
+		return route.Path
+	}
+	return c.Path()
 }

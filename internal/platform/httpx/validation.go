@@ -9,14 +9,18 @@ import (
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
+
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/validation"
 )
 
 // FieldError describes one invalid input field. Field uses the JSON name so
 // clients can attach the message to the right form control.
-type FieldError struct {
-	Field   string `json:"field"`
-	Rule    string `json:"rule"`
-	Message string `json:"message"`
+type FieldError = validation.FieldError
+
+// Normalizer is implemented by request DTOs that clean their input (trim
+// spaces, lowercase emails) before validation.
+type Normalizer interface {
+	Normalize()
 }
 
 // Validator validates request DTOs using `validate` struct tags.
@@ -72,6 +76,9 @@ func (val *Validator) BindJSON(c fiber.Ctx, dst any) error {
 	}
 	if err := c.Bind().WithoutAutoHandling().JSON(dst); err != nil {
 		return BadRequest("The request body is not valid JSON.").WithCause(err)
+	}
+	if n, ok := dst.(Normalizer); ok {
+		n.Normalize()
 	}
 	return val.Struct(dst)
 }

@@ -11,7 +11,7 @@ flowchart LR
   end
   subgraph API["Go Fiber API — modular monolith"]
     MW["request ID → logging → recover → security headers → CORS<br/>→ auth → tenant context → permission"]
-    MODS["modules: auth · user · shop · membership · customer · catalog · inventory · billing · order · marketplace · notification · subscription · reports · audit"]
+    MODS["modules: auth · user · invitation · membership · shop · customer · khata · catalog · inventory · billing · order · marketplace · notification · reports · audit"]
   end
   DB[("MongoDB<br/>(Atlas / local replica set)")]
   EXT["Email provider · Image storage · FCM push"]
@@ -39,7 +39,8 @@ There are no microservices, no message broker and no Kubernetes until there is a
 ## Repository layout (`avenza-backend`)
 
 ```
-cmd/api/                 entrypoint: config → logger → Mongo → wiring → HTTP server → graceful shutdown
+cmd/api/                 entrypoint: config → logger → Mongo → indexes → wiring → HTTP server → graceful shutdown
+cmd/admin/               operator CLI (create-super-admin)
 api/                     openapi.yaml (the API contract), embedded into the binary
 internal/
   platform/              infrastructure only, no business logic
@@ -47,7 +48,11 @@ internal/
     database/            Mongo client lifecycle
     logger/              zap logger
     httpx/               response envelope, AppError, central error handler, validation
-    middleware/          request logging, panic recovery
+    middleware/          request context, request logging, panic recovery
+    authctx/             principal and tenant carried in the request context
+    mailer/              SMTP sender and an in-memory fake
+    password/            argon2id hashing and password policy
+    ratelimit/           in-memory rate limiter
   server/                Fiber app assembly, global middleware, route mounting
   health/                GET /api/v1/health, /health/live
   <module>/              business modules (added phase by phase, see below)
@@ -86,20 +91,21 @@ Empty module folders are not created ahead of time. A module is added when its p
 
 | Module | Owns | Responsibility |
 |---|---|---|
-| `auth` | sessions, otp_verifications, invitations | registration, OTP, login, token issue/refresh/revoke, password reset, auth middleware |
-| `user` | users | identity profile, status |
-| `shop` | shops | shop profile, settings (tax, invoice), status lifecycle, marketplace visibility |
+| `auth` | sessions, otp_verifications | registration, OTP, login, token issue/refresh/revoke, password reset and change, auth middleware |
+| `user` | users | identity profile, phone normalisation, status, Super Admin creation |
+| `invitation` | invitations | owner and employee invitations: create, preview, accept |
 | `membership` | memberships | user ↔ shop role and permissions, tenant-context and permission middleware, staff management (the PDF's "employee" module) |
-| `customer` | customers, shop_customers | customer profiles; shop-specific customer records (including walk-ins without accounts) |
-| `catalog` | categories, products | categories, products, SKU/barcode, prices, tax category, images (the PDF's "product" and "category" modules) |
-| `inventory` | inventory, stock_movements | the **only** writer of stock: deduct, reserve, release, adjust, ledger |
-| `billing` | bills, counters | POS bills, server-side totals, invoice numbering, cancellation/return reversal, invoice rendering (the PDF's "invoice" module) |
-| `order` | orders | pickup order lifecycle (state machine), reservation expiry |
-| `marketplace` | — (read-only) | public discovery: shops by PIN code, public catalogue views |
-| `notification` | notifications | email now, push (FCM) later |
-| `subscription` | plans, subscriptions | plan entitlements and limits |
-| `reports` | — (read-only) | aggregations over bills, orders and inventory |
+| `shop` | shops | shop profile, settings (tax, invoice), status and validity, marketplace visibility |
+| `notification` | — | email templates (OTP, invitation, account notices); push later |
 | `audit` | audit_logs | append-only record of sensitive actions |
+| `customer` | shop_customers | a shop's customer records (walk-ins and linked AVENZA users) |
+| `khata` | khata_entries | per-shop customer credit ledger, balances, payments |
+| `catalog` | categories, products | categories, products, SKU/barcode, prices, GST rate, HSN (the PDF's "product" and "category" modules) |
+| `inventory` | inventory, stock_movements | the **only** writer of stock: deduct, reserve, release, adjust, ledger |
+| `billing` | bills, counters | bills, server-side totals, invoice numbering, payment status, cancellation and reversal |
+| `order` | orders | online order lifecycle (state machine), pay at shop or cash on delivery (no payment gateway), reservation expiry, bill on completion |
+| `marketplace` | — (read-only) | public discovery: shops by PIN code, catalogue views, price comparison |
+| `reports` | — (read-only) | aggregations over bills, orders, inventory and Khata |
 
 This deliberately merges a few modules from the PDF (`employee` into `membership`, `product` and `category` into `catalog`, `invoice` into `billing`). Each pair shares the same data and invariants, and splitting them would only add interfaces between modules that always change together.
 
@@ -116,7 +122,7 @@ requestid → request logger → recover → helmet → CORS
 errors → central error handler → { "error": { code, message, details, requestId } }
 ```
 
-- **Tenant context** comes from the authenticated user and the `:shopId` path parameter. The middleware loads the user's active membership for that shop and checks that the shop is not suspended. A user with no membership gets `404` for that shop.
+- **Tenant context** comes from the authenticated user and the `:shopId` path parameter. The middleware loads the user's active membership for that shop, then checks that the shop is not suspended and is within its validity dates. A user with no membership gets `404` for that shop; an inactive or expired shop gives `403 shop_inactive` or `shop_expired`.
 - Services receive the resolved `shopId` and actor from context and **always** filter by `shopId`.
 
 ## Consistency model
@@ -174,8 +180,8 @@ The full hosting plan, URLs, free-tier limits, risks and the phase 1 deploy chec
 
 | Service | Use | When |
 |---|---|---|
-| Cloudinary | Product and shop images (signed direct upload from clients) | Phase 4 |
-| Email provider | OTP, invitations, order emails | Phase 2 |
+| Cloudinary | Product and shop images (signed direct upload from clients) | When images are in scope |
+| SMTP email (Mailpit locally) | OTP, invitations, account notices | M1 |
 | Firebase Cloud Messaging | Mobile push notifications | With the Flutter apps |
 | **Redis** | Shared rate limiting, caching, temporary data | **Later**, only when running more than one API instance or when caching is needed |
 | Postman | Manual API testing (import `api/openapi.yaml`) | Now |

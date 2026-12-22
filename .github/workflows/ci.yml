@@ -30,14 +30,6 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    services:
-      mongo:
-        image: mongo:8
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
-          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -45,6 +37,24 @@ jobs:
           go-version-file: go.mod
       - name: Unit tests
         run: go test -race -count=1 ./...
+      # Bills, cancellations and khata payments use multi-document
+      # transactions, which need a replica set: run MongoDB as a single-node
+      # replica set, like Atlas and the local Docker Compose stack.
+      - name: Start MongoDB (single-node replica set)
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:8 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval "rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]})"
+          for i in $(seq 1 30); do
+            if [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ]; then exit 0; fi
+            sleep 2
+          done
+          echo "MongoDB replica set did not become primary" >&2
+          docker logs mongo
+          exit 1
       - name: Integration tests
         env:
           TEST_MONGO_URI: mongodb://localhost:27017/?directConnection=true

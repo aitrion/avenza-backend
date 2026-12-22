@@ -64,10 +64,12 @@ In non-production environments the running API serves Swagger UI at `/api/v1/doc
 
 - JSON bodies with `Content-Type: application/json`. Other content types get 415.
 - Field names are camelCase.
-- Body size limit: 1 MiB by default. Images are uploaded straight to object storage using signed parameters; they don't pass through the API.
+- Body size limit: 1 MiB by default. Product images will be uploaded straight to object storage using signed parameters, so they don't pass through the API. The one exception is the shop payment QR image (M2): `PUT /shops/{shopId}/settings/payment/qr` takes `{contentType, dataBase64}` as JSON, the decoded image is at most 300 KB (PNG, JPEG or WebP, checked by magic bytes), and it is stored in MongoDB. Its base64 form fits within the 1 MiB limit.
 - All input is validated with `validate` struct tags at the edge, then business rules are checked in services.
 
 ## Response format
+
+Every response is JSON in the envelopes below, with one exception: report downloads (`GET /shops/{shopId}/reports/*?format=csv`, M5) return `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="avenza-{report}-{from}-to-{to}.csv"` (exposed through CORS). Errors on those requests are still the JSON error envelope.
 
 Success:
 
@@ -120,7 +122,9 @@ Error (the single shape for every error):
 | `internal_error` | 500 |
 | `service_unavailable` | 503 |
 
-Domain codes are added by modules and documented in the spec, for example: `email_taken`, `invalid_credentials`, `email_not_verified`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `token_expired`, `shop_suspended`, `sku_taken`, `barcode_taken`, `insufficient_stock`, `invalid_state_transition`, `idempotency_key_reused`.
+Domain codes are added by modules and documented in the spec. In use: `invalid_credentials`, `email_not_verified`, `account_disabled`, `otp_invalid`, `otp_expired`, `otp_attempts_exceeded`, `otp_resend_cooldown`, `phone_taken`, `invitation_expired`, `shop_inactive`, `shop_expired`, `email_taken` (409: the email already has a membership in the shop), `invalid_state_transition` (409: for example suspending a suspended shop or disabling a disabled employee), `sku_taken`, `barcode_taken`, `category_name_taken` (409, details `[{field, rule: "unique", message}]`), `insufficient_stock` (409, details `{productId, available, reserved, requested}`), `idempotency_key_reused` (409), `product_inactive` (409, details `{productId}`: an inactive product on a bill), `customer_required_for_due` (400: a bill with a due needs a shop customer or a walk-in phone; details `[{field: "customer", rule: "required", message}]`), `amount_exceeds_balance` (409: a khata payment above what the customer owes, or above the named bill's due). Online orders (M6): `shop_not_accepting_orders` (409), `cannot_order_own_shop` (403: the caller is a member of the shop), `payment_mode_unavailable` (409: the mode is not enabled and filled in; details `[{field: "payment.mode"}]`), `delivery_unavailable` (409; details `[{field: "fulfilment"}]`), `product_unavailable` (409, details `{productId}`: unknown, inactive or hidden from the marketplace), `insufficient_stock` on order endpoints (409, details `{productId, available}` only, no reserved or requested counts), `invalid_state_transition` on order endpoints (409, details `{currentStatus, paymentStatus?, paymentMode?}`), `email_not_verified` (403) on customer endpoints.
+
+A concurrent edit that keeps losing the optimistic-concurrency race on a shop returns `409 conflict`; the client can retry.
 
 ## Data types
 
@@ -139,25 +143,26 @@ Domain codes are added by modules and documented in the spec, for example: `emai
 - Offset pagination for tables: `?page=1&pageSize=20` (`pageSize` defaults to 20, maximum 100). The response has `meta` (`PageMeta`).
 - Cursor pagination for long append-only feeds (stock movements, audit logs) once they need it: `?cursor=...&limit=50`, with `meta.nextCursor`.
 - Filters are plain query params: `?status=active&categoryId=...&q=rice`.
-- Sorting uses `?sort=-createdAt,name` (a `-` prefix means descending). Only whitelisted fields can be sorted on.
+- Sorting uses `?sort=-createdAt,name` (a `-` prefix means descending). Only whitelisted fields can be sorted on. The admin shop list (M2) accepts a single sort field; an unknown value is a `400 validation_failed` on `sort`.
+- Free-text search is `?q=`, at most 100 characters, matched case-insensitively as a literal (regex characters are escaped).
 
 ## Authentication
 
 - `Authorization: Bearer <access token>` on every protected request.
 - Access tokens are short-lived JWTs. Refresh tokens rotate on every refresh. Web clients keep the refresh token in an httpOnly cookie; mobile clients store it in secure storage. See [AUTH_DESIGN.md](AUTH_DESIGN.md).
 - Shop permissions are **not** in the token. They are resolved for each request from `memberships`, so a role change or deactivation takes effect immediately.
-- The OpenAPI spec marks each endpoint's security requirement and required permission (`x-permission: bill.create`).
+- The OpenAPI spec marks each endpoint's security requirement, who may call it (`x-auth: public | optional | user | super_admin`) and the shop permission it needs (`x-permission: bill.create`, or `null` when the route is not shop-scoped). `api/api_test.go` rejects operations without them, and the integration test `TestOpenAPIMatchesRoutes` fails when a mounted route is missing from the spec or the spec lists a route that is not mounted.
 
 ## Idempotency
 
-- `POST /shops/{shopId}/bills` and `POST /orders` **require** an `Idempotency-Key` header (a client-generated UUID v4, one per logical attempt, reused on retries).
-- Same key and same payload: the original result is returned (same status and body).
+- `POST /shops/{shopId}/bills` and `POST /orders` **require** an `Idempotency-Key` header: 1–128 visible ASCII characters, a client-generated UUID v4 recommended, one per logical attempt, reused on retries. A missing or malformed key is `400 validation_failed` on `Idempotency-Key`.
+- Same key and same payload: the original result is returned (`201` with the bill as it is now, which may include khata payments or a cancellation since). The payload is compared by a SHA-256 hash of the parsed body, stored on the bill.
 - Same key with a different payload: `409 idempotency_key_reused`.
 - Keys are scoped per shop for bills and per customer for orders.
 
 ## Concurrency
 
-- Updates to editable entities (products, shop settings) will use optimistic concurrency through a `version` field. A stale write gets `409 conflict`. This is introduced with the catalogue module.
+- Products use optimistic concurrency (M3): every product carries `version`, and `PATCH /shops/{shopId}/products/{productId}` must send the version the client last read. A stale version gets `409 conflict`; reload and retry. Shop settings are versioned on the server and retried internally.
 - Stock is never set from a client value. Clients send deltas and reasons, and the server applies them atomically.
 
 ## Request IDs
@@ -175,4 +180,4 @@ Domain codes are added by modules and documented in the spec, for example: `emai
 
 - Only origins listed in `CORS_ALLOWED_ORIGINS` are allowed. A wildcard is rejected at startup.
 - Credentials are allowed (needed for the refresh cookie).
-- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`. Exposed: `X-Request-ID`.
+- Allowed headers: `Authorization`, `Content-Type`, `X-Request-ID`, `Idempotency-Key`, `X-Client`, `X-Requested-With`. Exposed: `X-Request-ID`, `Retry-After`.
