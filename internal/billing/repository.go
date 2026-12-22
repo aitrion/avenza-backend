@@ -242,7 +242,7 @@ func (f ListFilter) filter() bson.D {
 
 // summaryProjection loads what a BillSummary needs.
 var summaryProjection = bson.D{
-	{Key: "invoiceNumber", Value: 1}, {Key: "billDate", Value: 1}, {Key: "status", Value: 1}, {Key: "customer", Value: 1},
+	{Key: "shopId", Value: 1}, {Key: "invoiceNumber", Value: 1}, {Key: "billDate", Value: 1}, {Key: "status", Value: 1}, {Key: "customer", Value: 1},
 	{Key: "items.productId", Value: 1}, {Key: "totals.grandTotalPaise", Value: 1}, {Key: "payment", Value: 1},
 	{Key: "createdBy", Value: 1}, {Key: "createdAt", Value: 1},
 }
@@ -308,4 +308,56 @@ func (r *Repository) Summarize(ctx context.Context, f ListFilter) (ListSummary, 
 		return ListSummary{}, nil
 	}
 	return rows[0], nil
+}
+
+// customersFilter matches bills of the given shop customer records, each
+// within its own shop.
+func customersFilter(refs []CustomerRef) bson.D {
+	or := make(bson.A, 0, len(refs))
+	for _, r := range refs {
+		or = append(or, bson.D{{Key: "shopId", Value: r.ShopID}, {Key: "customer.shopCustomerId", Value: r.CustomerID}})
+	}
+	return bson.D{{Key: "$or", Value: or}}
+}
+
+// ListForCustomers returns one page of the bills (summary fields) of the
+// given shop customer records, newest first, optionally only in one shop.
+func (r *Repository) ListForCustomers(ctx context.Context, refs []CustomerRef, shopID *bson.ObjectID, skip, limit int64) ([]Bill, int64, error) {
+	if shopID != nil {
+		kept := refs[:0:0]
+		for _, ref := range refs {
+			if ref.ShopID == *shopID {
+				kept = append(kept, ref)
+			}
+		}
+		refs = kept
+	}
+	if len(refs) == 0 {
+		return []Bill{}, 0, nil
+	}
+	filter := customersFilter(refs)
+	total, err := r.coll.CountDocuments(ctx, filter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("billing: count account bills: %w", err)
+	}
+	cur, err := r.coll.Find(ctx, filter, options.Find().
+		SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).
+		SetSkip(skip).SetLimit(limit).SetProjection(summaryProjection))
+	if err != nil {
+		return nil, 0, fmt.Errorf("billing: list account bills: %w", err)
+	}
+	out := []Bill{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, 0, fmt.Errorf("billing: decode account bills: %w", err)
+	}
+	return out, total, nil
+}
+
+// FindForCustomers loads a bill only if it belongs to one of the given
+// shop customer records (in that record's shop). ErrNotFound otherwise.
+func (r *Repository) FindForCustomers(ctx context.Context, refs []CustomerRef, id bson.ObjectID) (Bill, error) {
+	if len(refs) == 0 {
+		return Bill{}, ErrNotFound
+	}
+	return r.findOne(ctx, append(bson.D{{Key: "_id", Value: id}}, customersFilter(refs)...))
 }

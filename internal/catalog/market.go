@@ -99,7 +99,7 @@ type ShopCategory struct {
 
 // tokenPattern matches a word: letters (with combining marks) and digits.
 // The same pattern runs in MongoDB (PCRE) and Go (RE2).
-const tokenPattern = `[\p{L}\p{M}\p{N}]+`
+const tokenPattern = `[\p{L}\p{M}\p{N}]+` //nolint:gosec // G101 false positive: a regular expression, not a credential
 
 var tokenRe = regexp.MustCompile(tokenPattern)
 
@@ -289,7 +289,7 @@ func (r *ProductRepository) MarketProducts(ctx context.Context, q MarketQuery) (
 			N int64 `bson:"n"`
 		} `bson:"total"`
 	}
-	if err := r.aggregate(ctx, pipeline, nil, &res, "market products"); err != nil {
+	if err := r.aggregate(ctx, pipeline, &res, "market products"); err != nil {
 		return nil, 0, err
 	}
 	if len(res) == 0 {
@@ -351,7 +351,7 @@ func (r *ProductRepository) MarketCompare(ctx context.Context, q MarketQuery) ([
 			N int64 `bson:"n"`
 		} `bson:"total"`
 	}
-	if err := r.aggregate(ctx, pipeline, nil, &res, "market compare"); err != nil {
+	if err := r.aggregate(ctx, pipeline, &res, "market compare"); err != nil {
 		return nil, 0, err
 	}
 	if len(res) == 0 {
@@ -404,7 +404,7 @@ func (r *ProductRepository) MarketCategories(ctx context.Context, shopIDs []bson
 		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
 	}
 	out := []MarketCategory{}
-	if err := r.aggregate(ctx, pipeline, nil, &out, "market categories"); err != nil {
+	if err := r.aggregate(ctx, pipeline, &out, "market categories"); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -437,7 +437,7 @@ func (r *ProductRepository) MarketShopCategories(ctx context.Context, shopID bso
 		{{Key: "$sort", Value: bson.D{{Key: "sortOrder", Value: 1}, {Key: "name", Value: 1}, {Key: "_id", Value: 1}}}},
 	}
 	out := []ShopCategory{}
-	if err := r.aggregate(ctx, pipeline, nil, &out, "market shop categories"); err != nil {
+	if err := r.aggregate(ctx, pipeline, &out, "market shop categories"); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -456,7 +456,7 @@ func (r *ProductRepository) MarketProductCounts(ctx context.Context, shopIDs []b
 	if err := r.aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: marketMatch(shopIDs)}},
 		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$shopId"}, {Key: "n", Value: bson.D{{Key: "$sum", Value: int64(1)}}}}}},
-	}, nil, &rows, "market product counts"); err != nil {
+	}, &rows, "market product counts"); err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -465,13 +465,11 @@ func (r *ProductRepository) MarketProductCounts(ctx context.Context, shopIDs []b
 	return out, nil
 }
 
-func (r *ProductRepository) aggregate(ctx context.Context, pipeline mongo.Pipeline, ao *options.AggregateOptionsBuilder, out any, what string) error {
-	if ao == nil {
-		// The marketplace index is built with this collation; queries
-		// must use it to match status (a string) through the index.
-		ao = options.Aggregate().SetCollation(nameCollation)
-	}
-	cur, err := r.coll.Aggregate(ctx, pipeline, ao)
+// aggregate runs a marketplace pipeline. The marketplace index is built
+// with nameCollation; queries must use it to match status (a string)
+// through the index.
+func (r *ProductRepository) aggregate(ctx context.Context, pipeline mongo.Pipeline, out any, what string) error {
+	cur, err := r.coll.Aggregate(ctx, pipeline, options.Aggregate().SetCollation(nameCollation))
 	if err != nil {
 		return fmt.Errorf("catalog: %s: %w", what, err)
 	}
