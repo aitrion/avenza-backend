@@ -189,7 +189,8 @@ func TestParsePlace(t *testing.T) {
 func TestRequestHashAndNumber(t *testing.T) {
 	a := PlaceInput{ShopID: "a", Items: []ItemInput{{ProductID: "p", Quantity: 1}}}
 	b := PlaceInput{ShopID: "a", Items: []ItemInput{{ProductID: "p", Quantity: 2}}}
-	if RequestHash(a) == RequestHash(b) || RequestHash(a) != RequestHash(a) {
+	a2 := PlaceInput{ShopID: "a", Items: []ItemInput{{ProductID: "p", Quantity: 1}}}
+	if RequestHash(a) == RequestHash(b) || RequestHash(a) != RequestHash(a2) {
 		t.Error("RequestHash")
 	}
 	if Number(1) != "ORD-000001" || Number(123456) != "ORD-123456" {
