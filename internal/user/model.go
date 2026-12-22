@@ -36,8 +36,10 @@ type User struct {
 	PlatformRole    string        `bson:"platformRole,omitempty"`
 	Status          Status        `bson:"status"`
 	LastLoginAt     *time.Time    `bson:"lastLoginAt,omitempty"`
-	CreatedAt       time.Time     `bson:"createdAt"`
-	UpdatedAt       time.Time     `bson:"updatedAt"`
+	// SavedPinCode is the PIN code the customer last chose for the marketplace.
+	SavedPinCode string    `bson:"savedPinCode,omitempty"`
+	CreatedAt    time.Time `bson:"createdAt"`
+	UpdatedAt    time.Time `bson:"updatedAt"`
 }
 
 // EmailVerified reports whether the email address has been verified.
@@ -61,6 +63,8 @@ type View struct {
 	PlatformRole  *string   `json:"platformRole"`
 	Status        Status    `json:"status"`
 	CreatedAt     time.Time `json:"createdAt"`
+	// SavedPinCode is the marketplace PIN code the user saved (additive, M6).
+	SavedPinCode *string `json:"savedPinCode"`
 }
 
 // ToView converts a user to its public JSON shape.
@@ -80,6 +84,10 @@ func ToView(u User) View {
 	if u.PlatformRole != "" {
 		role := u.PlatformRole
 		v.PlatformRole = &role
+	}
+	if u.SavedPinCode != "" {
+		pin := u.SavedPinCode
+		v.SavedPinCode = &pin
 	}
 	return v
 }

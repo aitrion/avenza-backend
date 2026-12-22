@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
 
+	"github.com/mr-keshavraj/avenza-backend/internal/account"
 	"github.com/mr-keshavraj/avenza-backend/internal/admin"
 	"github.com/mr-keshavraj/avenza-backend/internal/audit"
 	"github.com/mr-keshavraj/avenza-backend/internal/auth"
@@ -23,12 +24,15 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/inventory"
 	"github.com/mr-keshavraj/avenza-backend/internal/invitation"
 	"github.com/mr-keshavraj/avenza-backend/internal/khata"
+	"github.com/mr-keshavraj/avenza-backend/internal/marketplace"
 	"github.com/mr-keshavraj/avenza-backend/internal/membership"
 	"github.com/mr-keshavraj/avenza-backend/internal/notification"
+	"github.com/mr-keshavraj/avenza-backend/internal/order"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/config"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/database"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/httpx"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/mailer"
+	"github.com/mr-keshavraj/avenza-backend/internal/platform/middleware"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/password"
 	"github.com/mr-keshavraj/avenza-backend/internal/platformsettings"
 	"github.com/mr-keshavraj/avenza-backend/internal/report"
@@ -72,7 +76,13 @@ type App struct {
 	Billing     *billing.Service
 	Khata       *khata.Service
 	Reports     *report.Service
-	Sender      mailer.Sender
+	Marketplace *marketplace.Service
+	Account     *account.Service
+	Orders      *order.Service
+	// OrderSweeper expires stale placed orders. cmd/api starts and stops
+	// it; tests drive Orders.ExpireDue directly.
+	OrderSweeper *order.Sweeper
+	Sender       mailer.Sender
 	// AuthMiddleware and TenantContext are the seams shop-scoped routes
 	// mount (Authenticate -> TenantContext -> membership.RequirePermission).
 	AuthMiddleware *auth.Middleware
@@ -102,11 +112,12 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	customerRepo := customer.NewRepository(mdb)
 	billRepo := billing.NewRepository(mdb)
 	khataRepo := khata.NewRepository(mdb)
+	orderRepo := order.NewRepository(mdb)
 
 	ictx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, r := range []indexer{auditRepo, userRepo, membershipRepo, invitationRepo, sessionRepo, otpRepo, shopRepo, shopAssets,
-		counterRepo, categoryRepo, productRepo, inventoryRepo, customerRepo, billRepo, khataRepo} {
+		counterRepo, categoryRepo, productRepo, inventoryRepo, customerRepo, billRepo, khataRepo, orderRepo} {
 		if err := r.EnsureIndexes(ictx); err != nil {
 			return nil, err
 		}
@@ -177,9 +188,21 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 	khataSvc := khata.NewService(khata.Deps{
 		Repo: khataRepo, Ledger: ledger, Accounts: customerSvc, Bills: billingSvc, Tx: tx, Users: userSvc, Audit: auditSvc,
 	})
+	// Online orders reserve, release and fulfil stock through the
+	// inventory service and bill completed orders through billing.
+	orderSvc := order.NewService(order.Deps{
+		Repo: orderRepo, Shops: shopSvc, Platform: platformSvc, Members: membershipSvc, Users: userSvc,
+		Products: catalogSvc, Stock: inventorySvc, Sequences: counterRepo, Bills: billingSvc, Customers: customerSvc,
+		Tx: tx, Audit: auditSvc, Notifier: emailer, Logger: log,
+	})
+	orderSweeper := order.NewSweeper(orderSvc, log)
+	// The customer's own bills and khata (D12-linked shop customers).
+	accountSvc := account.NewService(account.Deps{
+		Users: userSvc, Customers: customerSvc, Bills: billingSvc, Khata: khataSvc, Shops: shopDir,
+	})
 	// Dashboards and reports compose the owning modules' read models.
 	reportSvc := report.NewService(report.Deps{
-		Bills: billingSvc, Catalog: catalogSvc, Stock: inventorySvc, Customers: customerSvc, Khata: khataSvc,
+		Bills: billingSvc, Catalog: catalogSvc, Stock: inventorySvc, Customers: customerSvc, Khata: khataSvc, Orders: orderSvc,
 	})
 
 	// Bills stored before payment.paidAtBillPaise existed get it from their
@@ -202,6 +225,10 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Sessions: sessionRepo, OTPs: otpRepo, Users: userSvc, Invitations: invitationSvc,
 		Hasher: hasher, Mailer: emailer, Audit: auditSvc, Logger: log,
 	})
+	// The public marketplace composes shop and catalogue read models.
+	marketSvc := marketplace.NewService(shopSvc, catalogSvc)
+	publicLimiter := marketplace.NewPublicLimiter()
+
 	authMW := auth.NewMiddleware(authSvc)
 	authn := authMW.Authenticate
 	superAdmin := auth.RequirePlatformRole(user.PlatformRoleSuperAdmin) //nolint:contextcheck // builds a middleware; each request supplies its own context
@@ -220,7 +247,7 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			membership.NewHandler(membershipSvc, authn),
 			admin.NewHandler(adminSvc, validator, authn, superAdmin),
 			platformsettings.NewHandler(platformSvc, validator, authn, superAdmin),
-			shophttp.NewHandler(shopSvc, validator, authn, tenant),
+			shophttp.NewHandler(shopSvc, validator, authn, tenant, middleware.RateLimitByIP(publicLimiter, "marketplace")),
 			staff.NewHandler(staffSvc, validator, authn, tenant),
 			catalog.NewHandler(catalogSvc, validator, authn, tenant),
 			inventory.NewHandler(inventorySvc, authn, tenant),
@@ -228,6 +255,9 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 			billing.NewHandler(billingSvc, validator, authn, tenant),
 			khata.NewHandler(khataSvc, validator, authn, tenant),
 			report.NewHandler(reportSvc, authn, tenant),
+			marketplace.NewHandler(marketSvc, authn, publicLimiter),
+			account.NewHandler(accountSvc, authn),
+			order.NewHandler(orderSvc, validator, authn, tenant),
 		},
 	})
 
@@ -237,6 +267,10 @@ func New(ctx context.Context, cfg config.Config, db *database.Mongo, log *zap.Lo
 		Shops: shopSvc, Staff: staffSvc, Admin: adminSvc, Platform: platformSvc, Audit: auditSvc, Sender: sender,
 		Catalog: catalogSvc, Inventory: inventorySvc, Customers: customerSvc, Billing: billingSvc, Khata: khataSvc,
 		Reports:        reportSvc,
+		Marketplace:    marketSvc,
+		Account:        accountSvc,
+		Orders:         orderSvc,
+		OrderSweeper:   orderSweeper,
 		AuthMiddleware: authMW,
 		TenantContext:  tenant,
 	}, nil

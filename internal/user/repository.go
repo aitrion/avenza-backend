@@ -124,16 +124,36 @@ func (r *Repository) SetLastLogin(ctx context.Context, id bson.ObjectID, now tim
 	return nil
 }
 
-// UpdateProfile changes the name and/or phone. A nil pointer leaves the field
-// unchanged; an empty phone removes it.
-func (r *Repository) UpdateProfile(ctx context.Context, id bson.ObjectID, name, phone *string, now time.Time) (User, error) {
+// UpdateProfile changes the name, phone and/or saved PIN code. A nil
+// pointer leaves the field unchanged; an empty phone or PIN code removes it.
+func (r *Repository) UpdateProfile(ctx context.Context, id bson.ObjectID, name, phone, pinCode *string, now time.Time) (User, error) {
 	set := bson.D{{Key: "updatedAt", Value: now}}
 	if name != nil {
 		set = append(set, bson.E{Key: "name", Value: *name})
 	}
+	var unset bson.D
+	if pinCode != nil {
+		if *pinCode == "" {
+			unset = append(unset, bson.E{Key: "savedPinCode", Value: ""})
+		} else {
+			set = append(set, bson.E{Key: "savedPinCode", Value: *pinCode})
+		}
+	}
 	update := bson.D{{Key: "$set", Value: set}}
 	if phone != nil {
 		update = setPhone(set, *phone)
+	}
+	if len(unset) > 0 {
+		merged := false
+		for i, op := range update {
+			if op.Key == "$unset" {
+				update[i].Value = append(op.Value.(bson.D), unset...)
+				merged = true
+			}
+		}
+		if !merged {
+			update = append(update, bson.E{Key: "$unset", Value: unset})
+		}
 	}
 	return r.update(ctx, bson.D{{Key: "_id", Value: id}}, update)
 }

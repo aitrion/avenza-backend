@@ -246,11 +246,15 @@ func (s *Service) SetPhoneIfEmpty(ctx context.Context, id bson.ObjectID, raw str
 }
 
 // ProfileUpdate is a partial profile change. Nil fields are unchanged; an
-// empty Phone removes the phone.
+// empty Phone removes the phone and an empty SavedPinCode removes the PIN.
 type ProfileUpdate struct {
-	Name  *string
-	Phone *string
+	Name         *string
+	Phone        *string
+	SavedPinCode *string
 }
+
+// pinCodeRe is a 6-digit Indian PIN code (the shop module uses the same rule).
+var pinCodeRe = regexp.MustCompile(`^[1-9][0-9]{5}$`)
 
 // UpdateProfile applies a partial profile change.
 func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in ProfileUpdate) (User, error) {
@@ -269,7 +273,15 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Profil
 		}
 		phone = &p
 	}
-	u, err := s.repo.UpdateProfile(ctx, id, name, phone, s.now())
+	var pin *string
+	if in.SavedPinCode != nil {
+		p := strings.TrimSpace(*in.SavedPinCode)
+		if p != "" && !pinCodeRe.MatchString(p) {
+			return User{}, validation.Field("savedPinCode", "pincode", "Must be a 6-digit PIN code.")
+		}
+		pin = &p
+	}
+	u, err := s.repo.UpdateProfile(ctx, id, name, phone, pin, s.now())
 	if phone == nil {
 		return u, err
 	}

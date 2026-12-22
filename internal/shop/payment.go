@@ -234,7 +234,7 @@ func (s *Service) PublicPaymentQR(ctx context.Context, shopID bson.ObjectID) (As
 	if err != nil {
 		return Asset{}, err
 	}
-	if !enabled || !sh.Marketplace.Visible || Evaluate(sh, Today(s.now())).Access != AccessOK || !sh.Settings.Payment.HasQRImage {
+	if !OnMarketplace(sh, enabled, Today(s.now())) || !sh.Settings.Payment.HasQRImage {
 		return Asset{}, ErrNotFound
 	}
 	a, err := s.assets.Get(ctx, shopID, AssetKindPaymentQR)

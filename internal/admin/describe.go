@@ -39,6 +39,18 @@ var actionLabels = map[string]string{
 	audit.ActionProductActivated:           "Product activated",
 	audit.ActionInventoryStockIn:           "Stock received",
 	audit.ActionInventoryAdjusted:          "Stock adjusted",
+	audit.ActionOrderPlaced:                "Online order placed",
+	audit.ActionOrderAccepted:              "Online order accepted",
+	audit.ActionOrderPreparing:             "Online order being prepared",
+	audit.ActionOrderReady:                 "Online order ready",
+	audit.ActionOrderCompleted:             "Online order completed",
+	audit.ActionOrderRejected:              "Online order rejected",
+	audit.ActionOrderCancelled:             "Online order cancelled",
+	audit.ActionOrderExpired:               "Online order expired",
+	audit.ActionOrderBillCreated:           "Bill created for online order",
+	audit.ActionOrderPaymentReferenceAdded: "Payment reference added to online order",
+	audit.ActionOrderPaymentConfirmed:      "Online order payment confirmed",
+	audit.ActionOrderPaymentNotReceived:    "Online order payment marked not received",
 }
 
 // Describe turns an audit entry into a one-line, human-readable summary.
@@ -61,6 +73,15 @@ func Describe(action string, summary bson.M) string {
 		if n, ok := summary["name"].(string); ok && n != "" {
 			return label + ": " + n
 		}
+	}
+	if strings.HasPrefix(action, "order.") {
+		if n, ok := summary["orderNumber"].(string); ok && n != "" {
+			label += " " + n
+		}
+		if r, ok := summary["reason"].(string); ok && r != "" {
+			return label + ": " + r
+		}
+		return label
 	}
 	if changed := stringList(summary["changed"]); len(changed) > 0 {
 		return label + " (" + strings.Join(changed, ", ") + ")"

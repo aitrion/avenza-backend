@@ -54,7 +54,7 @@ type LowStockItem struct {
 	LowStockThreshold int64  `json:"lowStockThreshold"`
 }
 
-// OrdersView counts open online orders by status (zeros until M6).
+// OrdersView counts open online orders by status.
 type OrdersView struct {
 	Placed    int64 `json:"placed"`
 	Accepted  int64 `json:"accepted"`
@@ -62,7 +62,7 @@ type OrdersView struct {
 	Ready     int64 `json:"ready"`
 }
 
-// RecentOrder is an online order on the dashboard (filled in M6).
+// RecentOrder is an online order on the dashboard.
 type RecentOrder struct {
 	ID              string    `json:"id"`
 	OrderNumber     string    `json:"orderNumber"`

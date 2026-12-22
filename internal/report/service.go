@@ -18,6 +18,7 @@ import (
 	"github.com/mr-keshavraj/avenza-backend/internal/customer"
 	"github.com/mr-keshavraj/avenza-backend/internal/inventory"
 	"github.com/mr-keshavraj/avenza-backend/internal/membership"
+	"github.com/mr-keshavraj/avenza-backend/internal/order"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/authctx"
 	"github.com/mr-keshavraj/avenza-backend/internal/platform/validation"
 	"github.com/mr-keshavraj/avenza-backend/internal/shop"
@@ -71,6 +72,14 @@ type Deps struct {
 	Stock     Stock
 	Customers Customers
 	Khata     Khata
+	Orders    Orders
+}
+
+// Orders reads a shop's online orders for the dashboard (implemented by
+// the order service). Optional: without it order counts are zeros.
+type Orders interface {
+	StatusCounts(ctx context.Context, shopID bson.ObjectID) (map[order.Status]int64, error)
+	Recent(ctx context.Context, shopID bson.ObjectID, limit int64) ([]order.Order, error)
 }
 
 // Service builds dashboards and reports.
@@ -80,12 +89,13 @@ type Service struct {
 	stock     Stock
 	customers Customers
 	khata     Khata
+	orders    Orders
 	now       func() time.Time
 }
 
 // NewService creates the service.
 func NewService(d Deps) *Service {
-	return &Service{bills: d.Bills, catalog: d.Catalog, stock: d.Stock, customers: d.Customers, khata: d.Khata, now: time.Now}
+	return &Service{bills: d.Bills, catalog: d.Catalog, stock: d.Stock, customers: d.Customers, khata: d.Khata, orders: d.Orders, now: time.Now}
 }
 
 // Caller is the shop member asking. ShopID comes from the tenant only.

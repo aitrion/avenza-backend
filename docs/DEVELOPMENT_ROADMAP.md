@@ -19,8 +19,8 @@ Every milestone follows the same gate: **investigate → plan → approval → i
 | 7 | Product and inventory management | 🟡 backend implemented | M3 |
 | 8 | Billing and A4 PDF invoices | 🟡 backend implemented (PDF is generated in the browser) | M4 |
 | 9 | Customer management and Khata Book | 🟡 backend implemented | M4 |
-| 10 | Customer registration and marketplace | ⬜ (registration ships in M1) | M6 |
-| 11 | Online orders | ⬜ | M6 |
+| 10 | Customer registration and marketplace | 🟡 backend implemented | M6 |
+| 11 | Online orders | 🟡 backend implemented | M6 |
 | 12 | Reports, testing and security | 🟡 reports backend implemented | M5 (reports); security and tenant tests run in every milestone |
 | 13 | Pilot launch with local shops | ⬜ | after M6 |
 | 14 | Flutter customer and business applications | ⬜ | after the pilot |
@@ -36,7 +36,7 @@ Each milestone is one feature branch per repository, merged into `dev` through a
 | M3 | 7 | Categories, products (SKU, barcode, purchase and selling price, GST rate, HSN), inventory, stock-in and adjustments, movements, low stock | Products, categories, inventory |
 | M4 | 8, 9 | Shop customers, bills (payment status, partial payment, invoice numbering, cancellation and reversal), Khata ledger, bill-to-customer linking | POS bill page, bill list and filters, A4 invoice PDF and print, customers, Khata |
 | M5 | 5, 12 | Shop dashboard aggregates; reports (daily and monthly, product, employee, payment, inventory, pending Khata) | Owner and employee dashboards, reports |
-| M6 | 10, 11 | Marketplace (shops by PIN code, products, price comparison), customer bills and Khata across shops, online orders (pay at shop on pickup or cash on delivery; no payment gateway), stock reservation released exactly once, order completion creates a bill; shop order queue | Marketplace, cart, checkout, customer dashboard, shop order queue |
+| M6 | 10, 11 | Marketplace (shops by PIN code, products, price comparison), customer bills and Khata across shops, online orders (cash at the shop or on delivery, UPI or bank transfer confirmed by the shop by hand; no payment gateway), stock reservation released exactly once, order completion creates a bill; shop order queue | Marketplace, cart, checkout, customer dashboard, shop order queue |
 
 ## Phase 2: initial setup (done, live)
 
@@ -123,13 +123,26 @@ Design: [DATABASE_DESIGN.md](DATABASE_DESIGN.md) (shop_customers, bills, counter
 
 Backend implemented on `feature/v1-dashboards-reports` (from `dev`).
 
-- [x] Owner dashboard (`report.view`): today (sales, bills, money collected), yesterday, this week (Monday–Sunday), this month, last month to date, all time, customers, pending khata, stock summary, low stock, recent bills, 30 days of daily sales, top products and customers this month; `orders`/`recentOrders` are zeros/empty until M6
+- [x] Owner dashboard (`report.view`): today (sales, bills, money collected), yesterday, this week (Monday–Sunday), this month, last month to date, all time, customers, pending khata, stock summary, low stock, recent bills, 30 days of daily sales, top products and customers this month; `orders`/`recentOrders` filled in by M6
 - [x] Own dashboard (`bill.create`): the caller's bills today, this month, recent and 14 days
 - [x] Reports (`report.view`, owner only): sales by day or month (zero periods included), products (cost and profit only with `catalog.cost.view`), employees, payments (collected at bill time, khata collections, dues created), GST by rate, inventory (stock plus units in/out from movements), pending khata; `?from&to` in Asia/Kolkata (default this month, max 366 days), `?format=csv`
 - [x] "Collected" uses `bills.payment.paidAtBillPaise` (stored since M4) with an idempotent startup backfill; bill lines now snapshot the purchase price
 - [x] Aggregations live in the owning modules' repositories, every pipeline starts with a `shopId` match; new bill indexes for status/date and member/date
 - [x] OpenAPI 0.6.0; unit tests for date ranges, IST boundaries, zero-day filling, CSV escaping and money; integration tests for every dashboard field and report total, CSV, permissions, cost redaction, shop isolation and the backfill
 - [ ] Web: owner and employee dashboards, reports
+
+## Phases 10 and 11 (M6): marketplace, customer account and online orders
+
+Backend implemented on `feature/v1-marketplace-orders` (from `dev`). No payment gateway: payment goes straight to the shop (cash, UPI, bank transfer) and the shop confirms UPI / bank payments by hand.
+
+- [x] Public marketplace (rate-limited per IP): shops by PIN code, a shop's page (by ID or slug) with categories, its products (stock only as `inStock` / `lowStock` ≤5), price comparison across shops at a PIN code (barcode, else normalised name + unit + pack size; cheapest first), categories; visibility = platform switch + shop accessible + `marketplace.visible`, and `active` + `marketplaceVisible` products
+- [x] Payment options for signed-in customers (only modes enabled and filled in; bank details only here); `User.savedPinCode`
+- [x] Customer account (verified email): `/me/bills`, `/me/bills/{id}` with the shop, `/me/khata` (every linked shop), `/me/khata/{shopId}`, read-only, through D12-linked shop customers
+- [x] Online orders: preview, idempotent placement with stock reserved in the same transaction (`ORD-000001` per shop), payment reference (`awaiting_confirmation`), customer cancel while placed; shop queue with counts, accept, preparing, ready, reject, cancel, confirm payment, payment not received, complete (fulfils the reservation and creates the bill with `orderId`; a due goes to the khata); conditional transitions with `statusHistory`, audit and emails; `cannot_order_own_shop`; delivery only when offered
+- [x] Expiry sweeper: every minute in the API process, expires placed orders after 24 h, releases stock exactly once across instances
+- [x] Employee toggles `order.view` and `order.manage` (off by default); the owner dashboard's `orders` and `recentOrders` are filled in
+- [x] OpenAPI 0.7.0; unit tests for pricing, the state machine, comparison keys and emails; integration tests for visibility, comparison, payment options, rate limits, placement rules, idempotency, concurrent last-unit orders, release exactly once (reject, cancel, racing sweepers), completion and billing, payments, permissions, customer and shop isolation, the dashboard
+- [ ] Web: marketplace, cart, checkout, customer account, shop order queue
 
 ## Business rules every phase must respect
 
@@ -175,7 +188,7 @@ Paid servers, paid MongoDB clusters, paid SMS OTP, paid email infrastructure whe
 | # | Decision | Recommendation | Needed by |
 |---|---|---|---|
 | 5 | Tax-inclusive or exclusive prices; invoice types; numbering reset | Implemented in M4: per-shop `pricesIncludeTax`, numbering restarts every financial year (April–March, by bill date). The invoice title (tax invoice or bill of supply) is a client choice from `gstRegistered` on the bill. Still to be reviewed by a tax professional before the pilot. | Before the pilot |
-| 6 | Customer location | Manual PIN code first, device location optional later | M6 |
+| 6 | Customer location | Manual PIN code implemented in M6 (`savedPinCode`); device location optional later | After the pilot |
 | 7 | Mobile scope | Customer app after the web platform works; business app after the pilot | Phase 14 |
 | 9 | Production transactional email provider and sender domain | Pick before the pilot | Before the pilot |
 | 10 | Mobile bundle ID `in.avenza.customer` (only if `avenza.in` is owned) | Confirm before the first store release | Phase 14 |
@@ -188,3 +201,5 @@ Paid servers, paid MongoDB clusters, paid SMS OTP, paid email infrastructure whe
 | **D12: phone-linked bills trust an unverified phone** | A bill whose customer phone matches a registered user's phone appears in that user's account. The phone is not OTP-verified (SMS costs money), so whoever registers a number first sees bills made for that number. | Accepted for V1; flagged to the founder. Revisit with SMS OTP before scaling. |
 | Per-IP rate limits behind the Netlify proxy | Web traffic reaches the API through Netlify, so per-IP limits apply per proxy egress address unless the real client IP is forwarded and trusted. Per-account limits are unaffected. | Verify the forwarded client IP on Render before the pilot (`HTTP_TRUST_PROXY`). |
 | In-memory rate limits | Limits reset on restart and are not shared between instances. | Fine on one instance; move to a shared store before scaling out. |
+| Online order payment references are not verified | A UPI / bank reference is what the customer typed; the shop must check its bank or UPI app before confirming. There is no gateway callback. | By design for V1 (founder decision). |
+| Shop customers created for orders without a phone | Completing an order for an account without a verified phone creates a phone-less shop customer linked by `userId`. If that user later adds or changes a phone, the D12 relinking (which unlinks customers whose phone differs) unlinks it, so those bills leave `/me/bills` until the phone matches. | Edge case; revisit with the D12 SMS-OTP work. |

@@ -131,7 +131,7 @@ func TestEmployeeToggles(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{PermCustomerCreate, PermBillDiscount} {
+	for _, key := range []string{PermCustomerCreate, PermBillDiscount, PermOrderView, PermOrderManage} {
 		if !seen[key] {
 			t.Errorf("toggle %s missing", key)
 		}

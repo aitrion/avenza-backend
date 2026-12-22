@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AVENZA API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Versioned REST API shared by the AVENZA web app (customer, business, platform admin)
     and the Flutter mobile apps.
@@ -82,7 +82,20 @@ tags:
       filename="avenza-{report}-{from}-to-{to}.csv"` (exposed to browsers through CORS). Fetch it with
       the Bearer token and save the blob; don't parse it.
   - name: Marketplace
-    description: Public marketplace data.
+    description: |
+      Public marketplace data: shops by PIN code, a shop's products, price comparison across
+      shops and categories. A shop is on the marketplace only when the platform
+      `marketplaceEnabled`, the shop `isAccessible` and `marketplace.visible`; only `active`,
+      `marketplaceVisible` products appear. Exact stock counts, purchase prices and bank details
+      are never public. Public endpoints are rate-limited per IP.
+  - name: Orders
+    description: |
+      Online orders (pickup or delivery). **There is no payment gateway**: the customer pays the
+      shop directly (cash at the shop or on delivery, UPI, or bank transfer) and the shop confirms
+      UPI / bank payments by hand. Stock is reserved when an order is placed and released exactly
+      once when it is rejected, cancelled or expires (placed orders not accepted within 24 hours);
+      completing an order fulfils the reservation and creates its bill. Customer endpoints need a
+      verified email; shop endpoints need `order.view` / `order.manage`.
 
 paths:
   /health:
@@ -577,10 +590,10 @@ paths:
     patch:
       tags: [Me]
       operationId: updateMe
-      summary: Update name or phone
+      summary: Update name, phone or saved PIN code
       description: |
-        Send only the fields to change. `phone: ""` removes the phone number. Email changes are
-        not supported in V1.
+        Send only the fields to change. `phone: ""` removes the phone number; `savedPinCode: null`
+        (or "") clears the saved PIN code. Email changes are not supported in V1.
       x-auth: user
       x-permission: null
       security:
@@ -1283,6 +1296,203 @@ paths:
         "404": { $ref: "#/components/responses/ShopNotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /marketplace/shops:
+    get:
+      tags: [Marketplace]
+      operationId: listMarketplaceShops
+      summary: Shops near a PIN code (public)
+      description: |
+        Shops on the marketplace (platform `marketplaceEnabled`, the shop `isAccessible`,
+        `marketplace.visible`) whose address has this PIN code, by name. `q` matches the shop name
+        or business type (case-insensitive substring). An empty list when the platform marketplace
+        is off. Rate-limited per IP (`429 rate_limited`, 120 requests a minute across the public
+        marketplace endpoints).
+      x-auth: public
+      x-permission: null
+      parameters:
+        - { name: pinCode, in: query, required: true, schema: { type: string, pattern: "^[1-9][0-9]{5}$" } }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of shops.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/MarketShop" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /marketplace/shops/{shopIdOrSlug}:
+    parameters:
+      - name: shopIdOrSlug
+        in: path
+        required: true
+        description: The shop's ID (24-character hex) or its slug.
+        schema: { type: string, maxLength: 200 }
+    get:
+      tags: [Marketplace]
+      operationId: getMarketplaceShop
+      summary: A shop's public page (public)
+      description: |
+        `MarketShop` plus the shop's active categories that have at least one active, visible
+        product. `404` when the shop is not on the marketplace. Rate-limited per IP.
+      x-auth: public
+      x-permission: null
+      responses:
+        "200":
+          description: The shop.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MarketShopDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /marketplace/shops/{shopId}/products:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Marketplace]
+      operationId: listMarketplaceShopProducts
+      summary: A shop's products (public)
+      description: |
+        Only `active` products with `marketplaceVisible`. Stock is shown only as `inStock` and
+        `lowStock` (1–5 left), never as a count. `q` matches the name or brand (substring) or the
+        exact barcode;
+        `inStock=true` keeps products in stock. Default sort `name`. `404` when the shop is not
+        on the marketplace. Rate-limited per IP.
+      x-auth: public
+      x-permission: null
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: categoryId, in: query, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+        - { name: inStock, in: query, schema: { type: string, enum: ["true", "false"] } }
+        - { name: sort, in: query, schema: { type: string, enum: [name, price, "-price"], default: name } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of products.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/MarketProduct" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /marketplace/shops/{shopId}/payment-options:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Marketplace]
+      operationId: getMarketplacePaymentOptions
+      summary: How a shop can be paid (signed-in customers)
+      description: |
+        Only modes the shop has enabled **and** filled in: UPI needs a UPI ID or a QR image, bank
+        transfer needs bank details. UPI fields are null unless `acceptUpi`; `bank` is null unless
+        `acceptBankTransfer`. Bank details are returned only to signed-in users. `404` when the
+        shop is not on the marketplace. Not rate-limited per IP (Bearer required).
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The payment options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PaymentOptions" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /marketplace/products/search:
+    get:
+      tags: [Marketplace]
+      operationId: searchMarketplaceProducts
+      summary: Compare prices across shops near a PIN code (public)
+      description: |
+        Products of the marketplace shops at this PIN code, grouped as the same product: by
+        barcode when set, otherwise by the normalised name (lower-cased words) + unit + normalised
+        pack size (`key`). Each group lists its offers cheapest first (ties by shop name).
+        Groups are sorted by normalised name. `q` matches the name or brand (substring) or the exact
+        barcode;
+        `categoryName` matches the category name exactly (case-insensitive). `meta` counts groups.
+        An empty list when the platform marketplace is off. Rate-limited per IP.
+      x-auth: public
+      x-permission: null
+      parameters:
+        - { name: pinCode, in: query, required: true, schema: { type: string, pattern: "^[1-9][0-9]{5}$" } }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: categoryName, in: query, schema: { type: string, maxLength: 100 } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of compared products.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ComparedProduct" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /marketplace/categories:
+    get:
+      tags: [Marketplace]
+      operationId: listMarketplaceCategories
+      summary: Categories near a PIN code, or everywhere (public)
+      description: |
+        Category names (grouped case-insensitively) with how many active, visible products and
+        how many marketplace shops carry them, sorted by name. Products without an active category
+        are not counted. Without `pinCode`, across
+        every marketplace shop. Rate-limited per IP.
+      x-auth: public
+      x-permission: null
+      parameters:
+        - { name: pinCode, in: query, schema: { type: string, pattern: "^[1-9][0-9]{5}$" } }
+      responses:
+        "200":
+          description: The categories.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/MarketCategoryCount" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /marketplace/shops/{shopId}/payment-qr:
     parameters:
       - $ref: "#/components/parameters/ShopId"
@@ -1308,6 +1518,335 @@ paths:
             image/jpeg: { schema: { type: string, format: binary } }
             image/webp: { schema: { type: string, format: binary } }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /me/bills:
+    get:
+      tags: [Me]
+      operationId: listMyBills
+      summary: My bills across shops
+      description: |
+        Bills whose shop customer record is linked to the caller's account (decision D12: a shop
+        customer with the account's verified phone, or the customer created when the caller's
+        online order was completed), newest first, any status. `shopId` limits to one shop
+        (an invalid ID is `400` on `shopId`). Needs a verified email (`403 email_not_verified`).
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: shopId, in: query, schema: { type: string, pattern: "^[0-9a-f]{24}$" } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of bills.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/MyBillSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+
+  /me/bills/{billId}:
+    parameters:
+      - $ref: "#/components/parameters/BillId"
+    get:
+      tags: [Me]
+      operationId: getMyBill
+      summary: One of my bills
+      description: The full bill plus the shop. `404` when the bill is not linked to the caller.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The bill.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MyBill" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /me/khata:
+    get:
+      tags: [Me]
+      operationId: getMyKhata
+      summary: My khata balances
+      description: |
+        The caller's khata at **every** shop where they have a linked shop customer record,
+        zero balances and shops without entries included (clients can build the `/me/bills` shop
+        filter from it): most recent khata entry first, then shops without entries by name.
+        `totalPendingPaise` sums the positive balances (what the caller owes). Read-only.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The balances.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MyKhata" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+
+  /me/khata/{shopId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Me]
+      operationId: getMyKhataLedger
+      summary: My khata ledger at one shop
+      description: |
+        The caller's linked shop customer's account and one page of entries, newest first, each
+        with the balance after it (as the shop sees it). Read-only. `404` when the caller has no
+        linked customer record in that shop.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: The account and entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: object
+                    required: [account, entries]
+                    properties:
+                      account: { $ref: "#/components/schemas/KhataAccount" }
+                      entries:
+                        type: array
+                        items: { $ref: "#/components/schemas/KhataEntry" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /orders/preview:
+    post:
+      tags: [Orders]
+      operationId: previewOrder
+      summary: Price an order without placing it
+      description: |
+        The same body and checks as `POST /orders`, but nothing is saved and no stock is
+        reserved; no `Idempotency-Key`. Returns an `Order` with `id`, `orderNumber`, `status` and
+        `reservationExpiresAt` null and the current server prices, tax and totals (checkout always
+        shows these; the client never computes the payable amount). Out of stock is
+        `409 insufficient_stock` (details OrderStockDetails: `available` is what can be ordered
+        now, sent only because it is less than requested); an unknown, inactive or hidden product
+        is `409 product_unavailable` (details `{productId}`).
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceOrderRequest" }
+      responses:
+        "200":
+          description: The priced order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/OrderForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/OrderRejected" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /orders:
+    get:
+      tags: [Orders]
+      operationId: listMyOrders
+      summary: My orders
+      description: The caller's orders at every shop, newest first. `status` filters (one, or a comma-separated list).
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/OrderStatusFilter"
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of orders.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Order" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+    post:
+      tags: [Orders]
+      operationId: placeOrder
+      summary: Place an order (pickup or delivery, pay at the shop, by UPI or by bank transfer)
+      description: |
+        There is no payment gateway: the customer pays the shop directly and the shop confirms it
+        by hand. One MongoDB transaction: the order number (`ORD-` + a 6-digit per-shop counter),
+        the stock reserved for every line (available → reserved, all lines or none; `order_reserve`
+        movements) and the order (status `placed`, `reservationExpiresAt` = now + 24 h). Prices,
+        tax and totals come from the server (same tax rules as bills, no discounts, no round-off).
+
+        Checks, in order: a verified email (`403 email_not_verified`), the shop is on the
+        marketplace (`404`), `acceptsOrders` (`409 shop_not_accepting_orders`), the caller holds no
+        membership in the shop (`403 cannot_order_own_shop`), the payment mode is enabled and
+        filled in (`409 payment_mode_unavailable`), delivery is offered when asked for
+        (`409 delivery_unavailable`), every product is active and visible
+        (`409 product_unavailable`), and stock (`409 insufficient_stock`).
+
+        With a `payment.reference` (UPI transaction ID / UTR or bank reference; UPI and bank
+        transfer only) the payment starts as `awaiting_confirmation`, otherwise `pending`.
+        `Idempotency-Key` is unique per customer: a retry with the same key and body returns the
+        stored order with `201`; the same key with a different body is `409 idempotency_key_reused`.
+        The shop owner is emailed.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlaceOrderRequest" }
+      responses:
+        "201":
+          description: The placed order (or the stored one on a replay).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/OrderForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/OrderRejected" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /orders/{orderId}:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    get:
+      tags: [Orders]
+      operationId: getMyOrder
+      summary: One of my orders
+      description: "`404` for anyone else's order."
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /orders/{orderId}/payment-reference:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: addOrderPaymentReference
+      summary: Add or update the UPI / bank reference
+      description: |
+        For UPI and bank-transfer orders that are still open (placed, accepted, preparing, ready)
+        and not `paid`: stores the reference and sets the payment to `awaiting_confirmation`.
+        Otherwise `409 invalid_state_transition` (details OrderStatusDetails: a closed order, a cash
+        order or a payment already confirmed). Audited.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderReferenceRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /orders/{orderId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: cancelMyOrder
+      summary: Cancel my order while it is placed
+      description: |
+        `placed → cancelled` only (`409 invalid_state_transition` once the shop has accepted it).
+        Releases the reserved stock exactly once. The customer is emailed. Audited.
+      x-auth: user
+      x-permission: null
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonRequest" }
+      responses:
+        "200":
+          description: The cancelled order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/EmailNotVerified" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
 
   /shops/{shopId}/employees:
     parameters:
@@ -2636,7 +3175,8 @@ paths:
         out-of-stock active products, out of stock first. `recentBills` is the 8 newest bills of
         any status. `daily` is the last 30 days including today, oldest first, zero days included.
         `topProducts` (by sales, `quantity` excludes free units) and `topCustomers` (bills with a
-        shop customer) cover this month. `orders` is all zeros and `recentOrders` is `[]` until M6.
+        shop customer) cover this month. `orders` counts the shop's open online orders by status and
+        `recentOrders` lists its 5 newest orders of any status.
       x-auth: user
       x-permission: report.view
       security:
@@ -3006,6 +3546,312 @@ paths:
         "403": { $ref: "#/components/responses/ShopForbidden" }
         "404": { $ref: "#/components/responses/ShopNotFound" }
 
+  /shops/{shopId}/orders:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+    get:
+      tags: [Orders]
+      operationId: listShopOrders
+      summary: The shop's online order queue
+      description: |
+        Newest first. `status` filters (one, or a comma-separated list); `q` matches the order
+        number, customer name, phone or email (case-insensitive substring). `counts` is the shop's
+        order count per status, over all its orders (not just the filtered page); `expired` is
+        additive to the M6 contract.
+      x-auth: user
+      x-permission: order.view
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/OrderStatusFilter"
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: One page of orders and the counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta, counts]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Order" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+                  counts: { $ref: "#/components/schemas/OrderCounts" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/orders/{orderId}:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    get:
+      tags: [Orders]
+      operationId: getShopOrder
+      summary: One of the shop's orders
+      description: "`404` for another shop's order."
+      x-auth: user
+      x-permission: order.view
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+
+  /shops/{shopId}/orders/{orderId}/accept:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: acceptShopOrder
+      summary: Accept a placed order
+      description: "`placed → accepted`. The order no longer expires (`reservationExpiresAt` becomes null). The customer is emailed. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+
+  /shops/{shopId}/orders/{orderId}/preparing:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: markShopOrderPreparing
+      summary: Mark an order as being prepared
+      description: "`accepted → preparing`. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+
+  /shops/{shopId}/orders/{orderId}/ready:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: markShopOrderReady
+      summary: Mark an order as ready
+      description: "`preparing → ready` (for pickup or out for delivery). The customer is emailed. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+
+  /shops/{shopId}/orders/{orderId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: rejectShopOrder
+      summary: Reject a placed order
+      description: "`placed → rejected`. Releases the reserved stock exactly once (`order_release` movements). The customer is emailed with the reason. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/orders/{orderId}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: cancelShopOrder
+      summary: Cancel an accepted order
+      description: "`accepted | preparing | ready → cancelled` (a placed order is rejected instead). Releases the reserved stock exactly once. The customer is emailed with the reason. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReasonRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/orders/{orderId}/confirm-payment:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: confirmShopOrderPayment
+      summary: Confirm a UPI or bank payment was received
+      description: "For UPI and bank-transfer orders that are open and not yet `paid` (with or without a customer reference): the payment becomes `paid` with `method` (default `upi` for UPI, `other` for bank transfer), `confirmedAt`, `confirmedByName` and `paidAt`. A cash order, a closed order or a payment already paid is `409 invalid_state_transition` (details OrderStatusDetails). The body is optional. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConfirmPaymentRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/orders/{orderId}/payment-not-received:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: markShopOrderPaymentNotReceived
+      summary: Say the payment was not received
+      description: "For open orders whose payment is `awaiting_confirmation` or `paid`: the payment goes back to `pending` (method and confirmation cleared; the reference is kept) and the customer is emailed the note. Otherwise `409 invalid_state_transition`. Audited."
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaymentNotReceivedRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderStatusConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
+  /shops/{shopId}/orders/{orderId}/complete:
+    parameters:
+      - $ref: "#/components/parameters/ShopId"
+      - $ref: "#/components/parameters/OrderId"
+    post:
+      tags: [Orders]
+      operationId: completeShopOrder
+      summary: Complete a ready order and create its bill
+      description: |
+        `ready → completed` in one transaction: the reserved stock is fulfilled (`order_fulfil`
+        movements: reserved goes down, available is not touched again, so there is no second
+        deduction), the order's shop customer is found (linked by `userId`, else by E.164 phone)
+        or created and linked to the customer's account (regardless of the caller's
+        `customer.create`), and a `Bill` is created with `orderId`, the order's unit prices and
+        tax mode and the normal bill calculation (its own rupee round-off), invoice number from
+        the shop's counter, `createdBy` = the caller. The order gets `billId`.
+
+        Payment: when the order's payment is already `paid` the body may be empty and the bill is
+        fully paid with the recorded method. Otherwise `paymentMethod` and `paidPaise` are
+        required (`400`): paying at least the smaller of the order and bill totals settles the bill
+        in full (round-off forgiven); less leaves a due that goes to the khata like any bill; more
+        than the larger total is `400`. The order's payment becomes `paid` only when the bill is
+        fully paid; `payment.method` always records the bill's method. Audited
+        (`order.completed`, `order.bill_created`). The bill then shows in the customer's
+        `/me/bills`.
+      x-auth: user
+      x-permission: order.manage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompleteOrderRequest" }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400": { $ref: "#/components/responses/ValidationFailed" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/ShopForbidden" }
+        "404": { $ref: "#/components/responses/ShopNotFound" }
+        "409": { $ref: "#/components/responses/OrderCompleteConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -3063,7 +3909,7 @@ components:
       description: |
         Client-generated key for safely retrying a create, one per logical attempt and reused on
         retries. A UUID v4 is recommended; the server accepts 1–128 visible ASCII characters.
-        Bills: unique per shop.
+        Bills: unique per shop. Orders: unique per customer.
       schema: { type: string, minLength: 1, maxLength: 128, examples: ["3f8a2c9e-6b1d-4f7a-9c2e-1d5b7a9e0c42"] }
     ShopId:
       name: shopId
@@ -3098,6 +3944,16 @@ components:
       in: path
       required: true
       schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[0-9a-f]{24}$" }
+    OrderStatusFilter:
+      name: status
+      in: query
+      description: One order status, or a comma-separated list of them (any of). Unknown → `400` on `status`.
+      schema: { type: string, example: "placed,accepted" }
     BillPaymentStatus:
       name: paymentStatus
       in: query
@@ -3186,7 +4042,7 @@ components:
 
     User:
       type: object
-      required: [id, name, email, phone, emailVerified, platformRole, status, createdAt]
+      required: [id, name, email, phone, emailVerified, platformRole, status, savedPinCode, createdAt]
       properties:
         id: { type: string, description: ObjectID hex, examples: [6650f0c2a1b2c3d4e5f60718] }
         name: { type: string, maxLength: 100 }
@@ -3203,6 +4059,10 @@ components:
         status:
           type: string
           enum: [pending_verification, active, disabled]
+        savedPinCode:
+          type: [string, "null"]
+          pattern: "^[1-9][0-9]{5}$"
+          description: The marketplace PIN code the customer saved.
         createdAt: { type: string, format: date-time }
 
     AuthSession:
@@ -3383,6 +4243,9 @@ components:
           type: string
           maxLength: 20
           description: New phone number, or an empty string to remove it.
+        savedPinCode:
+          type: [string, "null"]
+          description: A 6-digit Indian PIN code (`^[1-9][0-9]{5}$`, else `400` on `savedPinCode`); null or "" clears it.
 
     Address:
       type: object
@@ -3868,7 +4731,7 @@ components:
       required: [available, reserved, lowStockThreshold, isLow, isOut]
       properties:
         available: { type: integer, description: "Can be sold now." }
-        reserved: { type: integer, description: "Held for placed orders (M6)." }
+        reserved: { type: integer, description: "Held for open online orders." }
         lowStockThreshold: { type: integer }
         isLow: { type: boolean, description: "0 < available <= lowStockThreshold." }
         isOut: { type: boolean, description: "available == 0. isLow and isOut are never both true." }
@@ -4242,7 +5105,7 @@ components:
             - { type: "null" }
         cancelReason: { type: [string, "null"] }
         cancelledAt: { type: [string, "null"], format: date-time }
-        orderId: { type: [string, "null"], description: "Set when the bill completes an online order (M6)." }
+        orderId: { type: [string, "null"], description: "Set when the bill completes an online order." }
         createdAt: { type: string, format: date-time }
         gstRegistered: { type: boolean, description: "Additive: the tax mode used." }
         pricesIncludeTax: { type: boolean, description: "Additive: the tax mode used." }
@@ -4520,7 +5383,7 @@ components:
           items: { $ref: "#/components/schemas/BillSummary" }
         orders:
           type: object
-          description: Open online orders by status (all zeros until M6).
+          description: Open online orders by status.
           required: [placed, accepted, preparing, ready]
           properties:
             placed: { type: integer, format: int64 }
@@ -4529,7 +5392,8 @@ components:
             ready: { type: integer, format: int64 }
         recentOrders:
           type: array
-          description: Empty until M6.
+          description: The 5 newest online orders, any status.
+          maxItems: 5
           items:
             type: object
             required: [id, orderNumber, customerName, status, grandTotalPaise, createdAt]
@@ -4788,6 +5652,342 @@ components:
                   oldestDueDate: { type: [string, "null"], format: date }
             totals: { $ref: "#/components/schemas/KhataPendingSummary" }
 
+    MarketShop:
+      type: object
+      required: [id, slug, name, businessType, address, location, phone, acceptsOrders, acceptsRequests, offersDelivery, productCount]
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        businessType: { type: [string, "null"] }
+        address:
+          type: object
+          required: [line1, city, district, state, pinCode]
+          properties:
+            line1: { type: string }
+            city: { type: string }
+            district: { type: string }
+            state: { type: string }
+            pinCode: { type: string }
+        location: { $ref: "#/components/schemas/Location" }
+        phone: { type: [string, "null"], description: "The shop's contact phone (E.164)." }
+        acceptsOrders: { type: boolean }
+        acceptsRequests: { type: boolean, description: "Not used in V1; always equal to `acceptsOrders`." }
+        offersDelivery: { type: boolean }
+        productCount: { type: integer, format: int64, description: "Active, marketplace-visible products." }
+
+    MarketShopDetail:
+      allOf:
+        - $ref: "#/components/schemas/MarketShop"
+        - type: object
+          required: [categories]
+          properties:
+            categories:
+              type: array
+              description: Active categories with at least one active, visible product, by sort order then name.
+              items:
+                type: object
+                required: [id, name, productCount]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  productCount: { type: integer, format: int64 }
+
+    MarketProduct:
+      type: object
+      required: [id, shopId, name, brand, categoryName, unit, packSize, sellingPricePaise, mrpPaise, inStock, lowStock]
+      properties:
+        id: { type: string }
+        shopId: { type: string }
+        name: { type: string }
+        brand: { type: [string, "null"] }
+        categoryName: { type: [string, "null"] }
+        unit: { type: string }
+        packSize: { type: [string, "null"] }
+        sellingPricePaise: { type: integer, format: int64 }
+        mrpPaise: { type: [integer, "null"], format: int64 }
+        inStock: { type: boolean }
+        lowStock: { type: boolean, description: "In stock with 5 or fewer left. Exact counts are never public." }
+
+    ComparedProduct:
+      type: object
+      required: [key, name, brand, unit, packSize, minPricePaise, maxPricePaise, offers]
+      properties:
+        key:
+          type: string
+          description: |
+            The barcode, or `{normalised name}|{unit}|{normalised pack size}` (name: lower-cased
+            words joined by single spaces; pack size: lower-cased letters and digits only).
+          examples: ["8901058000290", "tata salt|pack|1kg"]
+        name: { type: string, description: "The name of the cheapest offer." }
+        brand: { type: [string, "null"] }
+        unit: { type: string }
+        packSize: { type: [string, "null"] }
+        minPricePaise: { type: integer, format: int64 }
+        maxPricePaise: { type: integer, format: int64 }
+        offers:
+          type: array
+          description: Cheapest first, then by shop name.
+          items:
+            type: object
+            required: [shopId, shopName, city, productId, sellingPricePaise, mrpPaise, inStock]
+            properties:
+              shopId: { type: string }
+              shopName: { type: string }
+              city: { type: string }
+              productId: { type: string }
+              sellingPricePaise: { type: integer, format: int64 }
+              mrpPaise: { type: [integer, "null"], format: int64 }
+              inStock: { type: boolean }
+
+    MarketCategoryCount:
+      type: object
+      required: [name, productCount, shopCount]
+      properties:
+        name: { type: string }
+        productCount: { type: integer, format: int64 }
+        shopCount: { type: integer, format: int64 }
+
+    PaymentOptions:
+      type: object
+      required: [acceptCash, acceptUpi, acceptBankTransfer, upiId, upiName, hasQrImage, qrImageUrl, bank]
+      properties:
+        acceptCash: { type: boolean }
+        acceptUpi: { type: boolean, description: "Enabled and has a UPI ID or a QR image." }
+        acceptBankTransfer: { type: boolean, description: "Enabled and has bank details." }
+        upiId: { type: [string, "null"], description: "Null unless `acceptUpi`." }
+        upiName: { type: [string, "null"] }
+        hasQrImage: { type: boolean, description: "False unless `acceptUpi`." }
+        qrImageUrl: { type: [string, "null"], description: "`/api/v1/marketplace/shops/{shopId}/payment-qr` when `hasQrImage`." }
+        bank:
+          description: Null unless `acceptBankTransfer`.
+          oneOf:
+            - $ref: "#/components/schemas/BankAccount"
+            - type: "null"
+
+    MyBillSummary:
+      allOf:
+        - $ref: "#/components/schemas/BillSummary"
+        - type: object
+          required: [shopId, shopName]
+          properties:
+            shopId: { type: string }
+            shopName: { type: string, description: "The shop's current name." }
+
+    MyBill:
+      allOf:
+        - $ref: "#/components/schemas/Bill"
+        - type: object
+          required: [shopId, shopName]
+          properties:
+            shopId: { type: string }
+            shopName: { type: string }
+
+    MyKhata:
+      type: object
+      required: [totalPendingPaise, shops]
+      properties:
+        totalPendingPaise: { type: integer, format: int64, description: "Sum of the positive balances." }
+        shops:
+          type: array
+          description: Every linked shop (zero balances included), most recent entry first; `lastEntryAt` null when there are no entries.
+          items:
+            type: object
+            required: [shopId, shopName, balancePaise, lastEntryAt]
+            properties:
+              shopId: { type: string }
+              shopName: { type: string }
+              balancePaise: { type: integer, format: int64 }
+              lastEntryAt: { type: [string, "null"], format: date-time }
+
+    OrderStatus:
+      type: string
+      enum: [placed, accepted, preparing, ready, completed, rejected, cancelled, expired]
+      description: |
+        placed → accepted | rejected | cancelled (customer) | expired (24 h, sweeper);
+        accepted → preparing → ready → completed; accepted | preparing | ready → cancelled (shop).
+
+    OrderItem:
+      type: object
+      required: [productId, name, unit, packSize, quantity, unitPricePaise, taxRateBps, totalPaise]
+      description: Snapshot taken when the order was placed.
+      properties:
+        productId: { type: string }
+        name: { type: string }
+        unit: { type: string }
+        packSize: { type: [string, "null"] }
+        quantity: { type: integer, minimum: 1, maximum: 999 }
+        unitPricePaise: { type: integer, format: int64 }
+        taxRateBps: { type: integer }
+        totalPaise: { type: integer, format: int64, description: "Line total including tax." }
+
+    OrderPayment:
+      type: object
+      required: [mode, status, reference, method, confirmedAt, confirmedByName, paidAt]
+      properties:
+        mode: { type: string, enum: [cash, upi, bank_transfer] }
+        status:
+          type: string
+          enum: [pending, awaiting_confirmation, paid]
+          description: |
+            `pending`: cash, or UPI / bank without a reference (or the shop said it was not
+            received). `awaiting_confirmation`: the customer entered a reference. `paid`: the shop
+            confirmed it, or collected it in full on completion.
+        reference: { type: [string, "null"], maxLength: 64, description: "UPI transaction ID / UTR or bank reference." }
+        method:
+          type: [string, "null"]
+          enum: [cash, upi, card, other, null]
+          description: What the shop finally recorded (confirmation or completion).
+        confirmedAt: { type: [string, "null"], format: date-time }
+        confirmedByName: { type: [string, "null"] }
+        paidAt: { type: [string, "null"], format: date-time }
+
+    Order:
+      type: object
+      required: [id, orderNumber, shopId, shopName, customer, fulfilment, deliveryAddress, items, totals, payment, status,
+                 statusHistory, note, reservationExpiresAt, billId, createdAt, updatedAt]
+      properties:
+        id: { type: [string, "null"], description: "Null on a preview." }
+        orderNumber: { type: [string, "null"], description: "`ORD-` + 6-digit per-shop sequence; null on a preview.", examples: [ORD-000042] }
+        shopId: { type: string }
+        shopName: { type: string, description: "Snapshot at placement." }
+        customer:
+          type: object
+          required: [userId, name, phone, email]
+          properties:
+            userId: { type: string }
+            name: { type: string }
+            phone: { type: [string, "null"], description: "E.164" }
+            email: { type: string, format: email }
+        fulfilment: { type: string, enum: [pickup, delivery] }
+        deliveryAddress: { type: [string, "null"], maxLength: 500, description: "Free text; set only for delivery." }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/OrderItem" }
+        totals:
+          type: object
+          required: [subtotalPaise, taxPaise, grandTotalPaise]
+          description: |
+            `subtotalPaise` is Σ unit price × quantity; `taxPaise` the GST in it (prices include tax)
+            or added on top; `grandTotalPaise` = Σ line totals (no discounts, no round-off).
+          properties:
+            subtotalPaise: { type: integer, format: int64 }
+            taxPaise: { type: integer, format: int64 }
+            grandTotalPaise: { type: integer, format: int64 }
+        payment: { $ref: "#/components/schemas/OrderPayment" }
+        status:
+          description: Null on a preview.
+          oneOf:
+            - $ref: "#/components/schemas/OrderStatus"
+            - type: "null"
+        statusHistory:
+          type: array
+          description: Oldest first; empty on a preview.
+          items:
+            type: object
+            required: [status, at, byName, note]
+            properties:
+              status: { $ref: "#/components/schemas/OrderStatus" }
+              at: { type: string, format: date-time }
+              byName: { type: [string, "null"], description: "Null for the expiry sweeper." }
+              note: { type: [string, "null"], description: "The reason for reject / cancel / expiry." }
+        note: { type: [string, "null"], maxLength: 500, description: "The customer's note." }
+        reservationExpiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: Set while `placed` (created + 24 h); null once accepted or closed, and on a preview.
+        billId: { type: [string, "null"], description: "Set when completed." }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    OrderEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Order" }
+
+    OrderCounts:
+      type: object
+      required: [placed, accepted, preparing, ready, completed, rejected, cancelled, expired]
+      properties:
+        placed: { type: integer, format: int64 }
+        accepted: { type: integer, format: int64 }
+        preparing: { type: integer, format: int64 }
+        ready: { type: integer, format: int64 }
+        completed: { type: integer, format: int64 }
+        rejected: { type: integer, format: int64 }
+        cancelled: { type: integer, format: int64 }
+        expired: { type: integer, format: int64 }
+
+    PlaceOrderRequest:
+      type: object
+      required: [shopId, fulfilment, items, payment]
+      properties:
+        shopId: { type: string, pattern: "^[0-9a-f]{24}$" }
+        fulfilment: { type: string, enum: [pickup, delivery] }
+        deliveryAddress: { type: string, maxLength: 500, description: "Required for delivery; ignored for pickup." }
+        note: { type: string, maxLength: 500 }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: One line per product (a repeated productId is `400` on `items[i].productId`).
+          items:
+            type: object
+            required: [productId, quantity]
+            properties:
+              productId: { type: string, pattern: "^[0-9a-f]{24}$" }
+              quantity: { type: integer, minimum: 1, maximum: 999 }
+        payment:
+          type: object
+          required: [mode]
+          properties:
+            mode: { type: string, enum: [cash, upi, bank_transfer] }
+            reference:
+              type: string
+              maxLength: 64
+              description: UPI transaction ID / UTR or bank reference; not allowed with cash (`400` on `payment.reference`).
+
+    OrderReferenceRequest:
+      type: object
+      required: [reference]
+      properties:
+        reference: { type: string, minLength: 1, maxLength: 64 }
+
+    ConfirmPaymentRequest:
+      type: object
+      properties:
+        method: { type: string, enum: [upi, other], description: "Default `upi` for UPI orders, `other` for bank transfer." }
+
+    PaymentNotReceivedRequest:
+      type: object
+      required: [note]
+      properties:
+        note: { type: string, minLength: 1, maxLength: 500, description: "Emailed to the customer." }
+
+    CompleteOrderRequest:
+      type: object
+      properties:
+        paymentMethod: { type: string, enum: [cash, upi, card, other], description: "Required unless the payment is `paid`." }
+        paidPaise: { type: integer, format: int64, minimum: 0, description: "Required unless the payment is `paid`." }
+
+    OrderStatusDetails:
+      type: object
+      required: [currentStatus]
+      description: Details of `invalid_state_transition` on order endpoints.
+      properties:
+        currentStatus: { $ref: "#/components/schemas/OrderStatus" }
+        paymentStatus: { type: string, enum: [pending, awaiting_confirmation, paid], description: "Present when the payment blocked the action." }
+        paymentMode: { type: string, enum: [cash, upi, bank_transfer], description: "Present when the payment blocked the action." }
+
+    OrderStockDetails:
+      type: object
+      required: [productId, available]
+      description: Details of `insufficient_stock` on order endpoints (no reserved or requested counts).
+      properties:
+        productId: { type: string }
+        available: { type: integer, format: int64, description: "What can be ordered now (less than requested; 0 when out of stock)." }
+
     InsufficientStockDetails:
       type: object
       required: [productId, available, reserved, requested]
@@ -4840,6 +6040,11 @@ components:
         Bills and khata: `idempotency_key_reused` 409, `product_inactive` 409 (details
         `{productId}`), `customer_required_for_due` 400, `amount_exceeds_balance` 409,
         `phone_taken` 409 (a shop customer with this phone exists).
+        Orders: `shop_not_accepting_orders` 409, `cannot_order_own_shop` 403,
+        `payment_mode_unavailable` 409, `delivery_unavailable` 409, `product_unavailable` 409
+        (details `{productId}`), `insufficient_stock` 409 (details OrderStockDetails),
+        `invalid_state_transition` 409 (details OrderStatusDetails), `email_not_verified` 403
+        (customer endpoints need a verified email).
         New codes may be added; treat unknown codes by HTTP status.
       enum:
         - bad_request
@@ -4875,6 +6080,11 @@ components:
         - product_inactive
         - customer_required_for_due
         - amount_exceeds_balance
+        - shop_not_accepting_orders
+        - cannot_order_own_shop
+        - payment_mode_unavailable
+        - delivery_unavailable
+        - product_unavailable
 
     FieldError:
       type: object
@@ -4885,6 +6095,47 @@ components:
         message: { type: string, examples: [This field is required.] }
 
   responses:
+    EmailNotVerified:
+      description: "`email_not_verified`: the signed-in user's email is not verified."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    OrderForbidden:
+      description: "`email_not_verified`, or `cannot_order_own_shop` (the caller is the shop's owner or employee)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    OrderRejected:
+      description: |
+        `shop_not_accepting_orders`, `payment_mode_unavailable` (details `[{field: "payment.mode"}]`),
+        `delivery_unavailable` (details `[{field: "fulfilment"}]`), `product_unavailable` (details
+        `{productId}`), `insufficient_stock` (details OrderStockDetails) or `idempotency_key_reused`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error:
+              code: insufficient_stock
+              message: Not enough stock for a product in the order.
+              details: { productId: 6762a1f0c2a4b5e8d9f01234, available: 2 }
+    OrderStatusConflict:
+      description: "`invalid_state_transition`: not allowed from the order's current status or payment status (details OrderStatusDetails)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+          example:
+            error:
+              code: invalid_state_transition
+              message: The order is accepted; this action is not possible now.
+              details: { currentStatus: accepted }
+    OrderCompleteConflict:
+      description: |
+        `invalid_state_transition` (the order is not `ready`; details OrderStatusDetails) or
+        `conflict` (a concurrent change, e.g. a shop customer with the same phone created at the
+        same moment; retry).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
     NotSuperAdmin:
       description: "`forbidden`: the caller is not a super admin."
       content:

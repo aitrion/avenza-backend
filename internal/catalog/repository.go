@@ -200,6 +200,14 @@ func (r *ProductRepository) EnsureIndexes(ctx context.Context) error {
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "updatedAt", Value: -1}}, Options: options.Index().SetName("shop_updated")},
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "categoryId", Value: 1}}, Options: options.Index().SetName("shop_category")},
 		{Keys: bson.D{{Key: "shopId", Value: 1}, {Key: "sellingPricePaise", Value: 1}}, Options: options.Index().SetName("shop_price")},
+		// Marketplace (M6): a shop's visible products by name, and product
+		// search across the visible shops of a PIN code (shopId $in).
+		{
+			Keys: bson.D{
+				{Key: "shopId", Value: 1}, {Key: "status", Value: 1}, {Key: "marketplaceVisible", Value: 1}, {Key: "name", Value: 1},
+			},
+			Options: options.Index().SetName("market_shop_visible_name").SetCollation(nameCollation),
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("catalog: create product indexes: %w", err)

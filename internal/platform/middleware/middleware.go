@@ -101,3 +101,21 @@ func Recover(log *zap.Logger) fiber.Handler {
 		},
 	})
 }
+
+// IPLimiter is a per-key rate limiter (implemented by *ratelimit.Limiter).
+type IPLimiter interface {
+	Allow(key string) error
+}
+
+// RateLimitByIP allows each client IP at most the limiter's budget for
+// the routes it is mounted on; over the budget the request fails with
+// 429 rate_limited and a Retry-After header. scope separates budgets
+// that share one limiter.
+func RateLimitByIP(l IPLimiter, scope string) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		if err := l.Allow(scope + ":" + c.IP()); err != nil {
+			return err
+		}
+		return c.Next()
+	}
+}
